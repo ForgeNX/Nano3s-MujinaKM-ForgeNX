@@ -1004,6 +1004,40 @@ impl Scheduler {
         }
     }
 
+    /// A pool's session dropped (`ClearJobs`). Mark it down, drop its
+    /// work, and if it owned the chain hand the chain on now. Returns
+    /// true if the pool was up before.
+    async fn handle_source_down(
+        &mut self,
+        source_id: SourceId,
+        share_channels: &mut ShareStream,
+    ) -> bool {
+        let became_down = self.set_up(source_id, false);
+        self.handle_clear_jobs(source_id, share_channels);
+        self.fail_over_from(source_id, share_channels).await;
+        became_down
+    }
+
+    /// If `source_id` owns the chain, give it to the next live pool now
+    /// rather than leave the chain idle for the rest of the slot.
+    async fn fail_over_from(&mut self, source_id: SourceId, share_channels: &mut ShareStream) {
+        if self.mining != Some(source_id) {
+            return;
+        }
+        let name = self
+            .sources
+            .get(source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        self.mining = None;
+        self.rotate_slot(share_channels).await;
+        let next = self
+            .mining
+            .and_then(|id| self.sources.get(id))
+            .map(|s| s.name.clone());
+        info!(from = %name, to = ?next, "Active pool down; failing over now");
+    }
+
     /// Give the next slot to whichever live pool the weights pick.
     ///
     /// The previous pool's tasks stay. Shares already found for its job
@@ -1151,8 +1185,8 @@ impl Scheduler {
                         }
 
                         SourceEvent::ClearJobs => {
-                            let became_down = self.set_up(source_id, false);
-                            self.handle_clear_jobs(source_id, &mut share_channels);
+                            let became_down =
+                                self.handle_source_down(source_id, &mut share_channels).await;
                             if became_down && !self.startup_gate.is_holding() {
                                 self.broadcast_hashrate_change().await;
                             }
@@ -1179,11 +1213,16 @@ impl Scheduler {
                         }
 
                         SourceEvent::LinkError(error) => {
+                            let mut down = false;
                             if let Some(source) = self.sources.get_mut(source_id) {
                                 source.last_error = error;
                                 if source.last_error.is_some() {
                                     source.up = false;
+                                    down = true;
                                 }
+                            }
+                            if down {
+                                self.fail_over_from(source_id, &mut share_channels).await;
                             }
                         }
 
@@ -1669,5 +1708,68 @@ mod tests {
         }
         assert!(reasons.len() <= 8);
         assert!(reasons.iter().any(|(r, n)| r == "other" && *n >= 1));
+    }
+
+    fn test_job(id: &str) -> Arc<JobTemplate> {
+        use crate::job_source::{GeneralPurposeBits, VersionTemplate};
+        use bitcoin::hashes::Hash;
+        Arc::new(JobTemplate {
+            id: id.to_string(),
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            version: VersionTemplate::new(
+                bitcoin::block::Version::from_consensus(0x20000000),
+                GeneralPurposeBits::none(),
+            )
+            .unwrap(),
+            bits: bitcoin::pow::CompactTarget::from_consensus(0x1d00ffff),
+            share_target: Target::MAX,
+            time: 0,
+            merkle_root: MerkleRootKind::Fixed(bitcoin::TxMerkleNode::all_zeros()),
+        })
+    }
+
+    /// A registered pool as the scheduler holds it, with or without a job.
+    fn add_source(sched: &mut Scheduler, name: &str, weight: u16, job: bool) -> SourceId {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        sched.sources.insert(SourceEntry {
+            name: name.into(),
+            url: Some(format!("stratum+tcp://{name}.example:3333")),
+            command_tx,
+            last_job: job.then(|| test_job(name)),
+            difficulty_alarm: DebouncedAlarm::new(HIGH_DIFFICULTY_DEBOUNCE),
+            weight,
+            up: true,
+            credit: 0,
+            accepted: 0,
+            rejected: 0,
+            reject_reasons: Vec::new(),
+            samples: VecDeque::new(),
+            pool_difficulty: None,
+            low_diff: 0,
+            last_error: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn active_pool_disconnect_fails_over_immediately() {
+        let mut sched = Scheduler::new();
+        let mut share_channels: ShareStream = StreamMap::new();
+        let a = add_source(&mut sched, "pool-0", 50, true);
+        let b = add_source(&mut sched, "pool-1", 50, true);
+        sched.mining = Some(a);
+
+        // ClearJobs from the pool that owns the chain: no slot tick needed.
+        assert!(sched.handle_source_down(a, &mut share_channels).await);
+        assert_eq!(sched.mining, Some(b));
+        assert!(!sched.sources[a].up);
+
+        // A non-owning pool going down leaves the owner alone.
+        let c = add_source(&mut sched, "pool-2", 0, true);
+        sched.handle_source_down(c, &mut share_channels).await;
+        assert_eq!(sched.mining, Some(b));
+
+        // The last live pool going down leaves nothing to hand to.
+        sched.handle_source_down(b, &mut share_channels).await;
+        assert_eq!(sched.mining, None);
     }
 }
