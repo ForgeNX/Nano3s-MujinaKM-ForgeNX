@@ -7,6 +7,10 @@
 //! A pool with weight 0 is not in the rotation. It is used only when every
 //! positive-weight pool is down, in list order. A down pool's time is given
 //! to the live positive-weight pools in proportion to their weights.
+//!
+//! A slot only goes to a pool that has a job. A pool that is connected
+//! but has not sent work yet would leave the chain idle for the slot, so
+//! it is passed over (`slot_shares`) until its first job arrives.
 
 /// One rotation slot. The scheduler switches jobs at most once per slot.
 pub const SLOT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -16,6 +20,8 @@ pub const SLOT: std::time::Duration = std::time::Duration::from_secs(60);
 pub struct PoolView {
     pub weight: u16,
     pub up: bool,
+    /// The pool has a job cached that the chain could start on now.
+    pub has_job: bool,
 }
 
 /// Share of hash time, in percent, after failover.
@@ -52,6 +58,22 @@ pub fn time_shares(pools: &[PoolView]) -> Vec<u16> {
     out
 }
 
+/// Time-shares for choosing the slot owner: `time_shares` over only the
+/// pools that are up *and* have a job. Weights and failover order are the
+/// same; a weight-0 backup with a job is used only when no weighted pool
+/// has one. If no pool has a job every share is 0 and `pick_slot` returns
+/// `None`; the chain is then claimed by the first job to arrive.
+pub fn slot_shares(pools: &[PoolView]) -> Vec<u16> {
+    let ready: Vec<PoolView> = pools
+        .iter()
+        .map(|p| PoolView {
+            up: p.up && p.has_job,
+            ..*p
+        })
+        .collect();
+    time_shares(&ready)
+}
+
 /// Picks one pool per slot. `credit[i]` is that pool's accumulated claim.
 ///
 /// Each call adds the pool's current time-share, then gives the slot to the
@@ -85,7 +107,11 @@ mod tests {
         weights
             .iter()
             .zip(up)
-            .map(|(&weight, &up)| PoolView { weight, up })
+            .map(|(&weight, &up)| PoolView {
+                weight,
+                up,
+                has_job: true,
+            })
             .collect()
     }
 
@@ -137,5 +163,41 @@ mod tests {
     fn failover_follows_list_order() {
         let shares = time_shares(&views(&[0, 0, 100], &[true, true, false]));
         assert_eq!(shares, vec![100, 0, 0]);
+    }
+
+    #[test]
+    fn a_connected_pool_without_a_job_is_not_given_the_slot() {
+        let mut pools = views(&[50, 50], &[true, true]);
+        pools[0].has_job = false;
+        // Hash-rate reporting still counts it, so it is told a rate.
+        assert_eq!(time_shares(&pools), vec![50, 50]);
+        // But it cannot own a slot until it has work.
+        let shares = slot_shares(&pools);
+        assert_eq!(shares, vec![0, 100]);
+        let mut credit = vec![0i64; 2];
+        for _ in 0..4 {
+            assert_eq!(pick_slot(&mut credit, &shares), Some(1));
+        }
+        // Once its job arrives it rejoins the rotation.
+        pools[0].has_job = true;
+        assert_eq!(slot_shares(&pools), vec![50, 50]);
+    }
+
+    #[test]
+    fn a_backup_with_a_job_beats_weighted_pools_without_one() {
+        let mut pools = views(&[100, 0], &[true, true]);
+        pools[0].has_job = false;
+        assert_eq!(slot_shares(&pools), vec![0, 100]);
+    }
+
+    #[test]
+    fn no_pool_with_a_job_picks_nothing() {
+        let mut pools = views(&[60, 40], &[true, true]);
+        for p in &mut pools {
+            p.has_job = false;
+        }
+        let shares = slot_shares(&pools);
+        assert_eq!(shares, vec![0, 0]);
+        assert_eq!(pick_slot(&mut [0, 0], &shares), None);
     }
 }
