@@ -2798,7 +2798,7 @@ async function savePool() {
   setMsg('poolMsg', 'saving…');
   try {
     const r = await fetch('/api/v0/pool', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) { setMsg('poolMsg', r.status === 400 ? 'rejected: URL must start with stratum+tcp:// or stratum+ssl://' : 'save failed (HTTP ' + r.status + ')'); return; }
+    if (!r.ok) { const why = r.status === 400 ? await r.text().catch(() => '') : ''; setMsg('poolMsg', r.status === 400 ? 'rejected: ' + (why || 'URL must start with stratum+tcp:// or stratum2+tcp://') : 'save failed (HTTP ' + r.status + ')'); return; }
     $('poolPass').value = '';
     const how = (SYS && SYS.pool && SYS.pool.apply) || 'restart';
     const dev = (SYS && SYS.device) || {};

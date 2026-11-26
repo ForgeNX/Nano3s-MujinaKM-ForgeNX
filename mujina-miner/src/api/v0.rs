@@ -2265,27 +2265,30 @@ async fn get_pool() -> Json<PoolConfigResponse> {
     request_body = PoolConfigRequest,
     responses(
         (status = OK, description = "Pool 1 saved and applied", body = PoolConfigResponse),
-        (status = BAD_REQUEST, description = "No fields set, or url isn't a stratum+tcp://, \
-            stratum+ssl:// or valid stratum2+tcp://host:port/key URL"),
+        (status = BAD_REQUEST, description = "No fields set, or url isn't a stratum+tcp:// \
+            or valid stratum2+tcp://host:port/key URL. stratum+ssl:// is refused (no Stratum TLS)"),
         (status = INTERNAL_SERVER_ERROR, description = "Failed to write the config file"),
     ),
 )]
 async fn patch_pool(
     State(state): State<SharedState>,
     Json(req): Json<PoolConfigRequest>,
-) -> Result<Json<PoolConfigResponse>, StatusCode> {
+) -> Result<Json<PoolConfigResponse>, (StatusCode, String)> {
     if req.url.is_none() && req.user.is_none() && req.password.is_none() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err((StatusCode::BAD_REQUEST, "no fields set".to_string()));
     }
     if let Some(url) = &req.url
-        && !crate::pool_config::stratum_url(url)
+        && let Err(reason) = crate::pool_config::check_url(url)
     {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err((StatusCode::BAD_REQUEST, reason.to_string()));
     }
 
     let mut pools = crate::pool_config::load_pools();
     if pools.is_empty() {
-        let url = req.url.clone().ok_or(StatusCode::BAD_REQUEST)?;
+        let url = req
+            .url
+            .clone()
+            .ok_or((StatusCode::BAD_REQUEST, "url is required".to_string()))?;
         pools.push(crate::pool_config::PoolEntry {
             url,
             user: req.user.unwrap_or_default(),
@@ -2303,7 +2306,7 @@ async fn patch_pool(
             pools[0].pass = pass;
         }
     }
-    crate::pool_config::save_pools(&pools).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::pool_config::save_pools(&pools).map_err(save_error)?;
     let _ = state.pool_reload_tx.send(pools).await;
     Ok(Json(pool1_response()))
 }
@@ -2386,9 +2389,10 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
 /// Replace the pool set and apply it immediately, in this process.
 ///
 /// At most 4 pools. Weights are percents and must sum to 100. A weight of
-/// 0 keeps the pool as a failover backup. URLs must be `stratum+tcp://`,
-/// `stratum+ssl://`, or Stratum V2 `stratum2+tcp://host:port/<authority_key>`;
-/// the V2 authority key's Base58Check checksum is verified here, so a typo
+/// 0 keeps the pool as a failover backup. URLs must be `stratum+tcp://` or
+/// Stratum V2 `stratum2+tcp://host:port/<authority_key>`; `stratum+ssl://`
+/// is refused until Stratum TLS is implemented (never dialed as plaintext).
+/// The V2 authority key's Base58Check checksum is verified here, so a typo
 /// is a 400 rather than a failed handshake later. Omitting `password` keeps
 /// the stored password when the url and user are unchanged.
 #[utoipa::path(
@@ -2399,8 +2403,8 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
     responses(
         (status = OK, description = "Pools saved and applied", body = PoolsResponse),
         (status = BAD_REQUEST, description = "More than 4 pools, weights do not sum to 100, \
-            a URL is not stratum+tcp://, stratum+ssl:// or stratum2+tcp://host:port/key, \
-            or a Stratum V2 authority key fails its checksum"),
+            a URL is not stratum+tcp:// or stratum2+tcp://host:port/key (stratum+ssl:// \
+            is refused), or a Stratum V2 authority key fails its checksum"),
         (status = INTERNAL_SERVER_ERROR, description = "Failed to write the config file"),
     ),
 )]
@@ -2429,10 +2433,20 @@ async fn put_pools(
     if let Err(reason) = crate::pool_config::validate(&pools) {
         return Err((StatusCode::BAD_REQUEST, reason.to_string()));
     }
-    crate::pool_config::save_pools(&pools)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::pool_config::save_pools(&pools).map_err(save_error)?;
     let _ = state.pool_reload_tx.send(pools).await;
     Ok(get_pools(State(state)).await)
+}
+
+/// A set `save_pools` refuses (for example a stored `stratum+ssl://` pool
+/// 1 kept by a PATCH) is the caller's error, not the server's.
+fn save_error(e: std::io::Error) -> (StatusCode, String) {
+    let status = if e.kind() == std::io::ErrorKind::InvalidInput {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    (status, e.to_string())
 }
 
 /// Return the current LCD visual theme and page state.
@@ -3139,11 +3153,50 @@ mod tests {
             let text = String::from_utf8_lossy(&body);
             assert!(text.contains(needle), "{url}: {text}");
         }
+        // Stratum TLS is not implemented: refuse it with a reason instead
+        // of saving it and dialing plaintext TCP.
+        let tls = serde_json::json!({
+            "pools": [
+                {"url": "stratum+ssl://a.example:3333", "user": "a.worker", "password": "secret", "weight": 100}
+            ]
+        });
+        let resp = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/v0/pools")
+                .header("content-type", "application/json")
+                .body(Body::from(tls.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&body).contains("not supported"));
+        let resp = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("PATCH")
+                .uri("/api/v0/pool")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"url": "stratum+ssl://a.example:3333"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            reload_rx.try_recv().is_err(),
+            "a refused set must not reach the director"
+        );
 
         let ok = serde_json::json!({
             "pools": [
                 {"url": "stratum+tcp://a.example:3333", "user": "a.worker", "password": "secret", "weight": 60},
-                {"url": "stratum+ssl://b.example:3333", "user": "b.worker", "password": "other", "weight": 40}
+                {"url": "stratum+tcp://b.example:3334", "user": "b.worker", "password": "other", "weight": 40}
             ]
         });
         let resp = tower::ServiceExt::oneshot(
