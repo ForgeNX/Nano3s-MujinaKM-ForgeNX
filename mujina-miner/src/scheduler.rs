@@ -300,16 +300,7 @@ impl Scheduler {
 
     fn time_share(&self, source_id: SourceId) -> u16 {
         let ids: Vec<SourceId> = self.sources.keys().collect();
-        let views: Vec<crate::pool_alloc::PoolView> = ids
-            .iter()
-            .map(|id| {
-                let source = &self.sources[*id];
-                crate::pool_alloc::PoolView {
-                    weight: source.weight,
-                    up: source.up,
-                }
-            })
-            .collect();
+        let views = self.pool_views(&ids, None);
         let shares = crate::pool_alloc::time_shares(&views);
         ids.iter()
             .position(|id| *id == source_id)
@@ -317,20 +308,37 @@ impl Scheduler {
             .unwrap_or(0)
     }
 
-    /// One rotation step. Returns the source that owns the next slot.
-    fn pick_slot(&mut self) -> Option<SourceId> {
-        let ids: Vec<SourceId> = self.sources.keys().collect();
-        let views: Vec<crate::pool_alloc::PoolView> = ids
-            .iter()
+    /// `incoming` is a source whose job is being handled right now and is
+    /// not cached yet; it counts as having a job.
+    fn pool_views(
+        &self,
+        ids: &[SourceId],
+        incoming: Option<SourceId>,
+    ) -> Vec<crate::pool_alloc::PoolView> {
+        ids.iter()
             .map(|id| {
                 let source = &self.sources[*id];
                 crate::pool_alloc::PoolView {
                     weight: source.weight,
                     up: source.up,
+                    has_job: source.last_job.is_some() || incoming == Some(*id),
                 }
             })
-            .collect();
-        let shares = crate::pool_alloc::time_shares(&views);
+            .collect()
+    }
+
+    /// One rotation step. Returns the source that owns the next slot.
+    /// Only a pool with a job can own it (`pool_alloc::slot_shares`).
+    fn pick_slot(&mut self) -> Option<SourceId> {
+        self.pick_slot_with(None)
+    }
+
+    /// `pick_slot`, counting `incoming` as having a job. Used when the
+    /// chain is unowned and that source's first job has just arrived.
+    fn pick_slot_with(&mut self, incoming: Option<SourceId>) -> Option<SourceId> {
+        let ids: Vec<SourceId> = self.sources.keys().collect();
+        let views = self.pool_views(&ids, incoming);
+        let shares = crate::pool_alloc::slot_shares(&views);
         let mut credit: Vec<i64> = ids.iter().map(|id| self.sources[*id].credit).collect();
         let picked = crate::pool_alloc::pick_slot(&mut credit, &shares);
         for (id, c) in ids.iter().zip(credit) {
@@ -1144,7 +1152,7 @@ impl Scheduler {
                             );
                             let became_up = self.set_up(source_id, true);
                             if self.mining.is_none() {
-                                self.mining = self.pick_slot();
+                                self.mining = self.pick_slot_with(Some(source_id));
                             }
                             let push = self.mining == Some(source_id);
                             self.assign_job_to_threads(
@@ -1167,7 +1175,7 @@ impl Scheduler {
                             );
                             let became_up = self.set_up(source_id, true);
                             if self.mining.is_none() {
-                                self.mining = self.pick_slot();
+                                self.mining = self.pick_slot_with(Some(source_id));
                             }
                             let push = self.mining == Some(source_id);
                             self.assign_job_to_threads(
@@ -1769,5 +1777,21 @@ mod tests {
         // The last live pool going down leaves nothing to hand to.
         sched.handle_source_down(b, &mut share_channels).await;
         assert_eq!(sched.mining, None);
+    }
+
+    #[test]
+    fn slot_skips_a_connected_pool_that_has_no_job() {
+        let mut sched = Scheduler::new();
+        // pool-0 is connected (up) but has not sent work yet.
+        let a = add_source(&mut sched, "pool-0", 90, false);
+        let b = add_source(&mut sched, "pool-1", 10, true);
+        for _ in 0..5 {
+            assert_eq!(sched.pick_slot(), Some(b));
+        }
+        // No pool has a job: nothing owns the chain.
+        sched.sources[b].last_job = None;
+        assert_eq!(sched.pick_slot(), None);
+        // The first job to arrive claims the idle chain for its pool.
+        assert_eq!(sched.pick_slot_with(Some(a)), Some(a));
     }
 }
