@@ -16,6 +16,8 @@
 use std::io;
 use std::path::Path;
 
+use crate::tracing::prelude::*;
+
 pub const POOL_CONFIG_PATH: &str = "/data/userconfig/pool.conf";
 /// Up to four pools. Written atomically. An old `pool.conf` is read as
 /// pool 1 at 100% when this file is absent.
@@ -127,8 +129,13 @@ pub struct PoolEntry {
     pub weight: u16,
 }
 
+/// Error for a TLS stratum URL. Stratum over TLS is not implemented, so
+/// such a URL is refused instead of being dialed as plaintext TCP.
+pub const TLS_UNSUPPORTED: &str =
+    "stratum+ssl:// (TLS) is not supported yet; use a stratum+tcp:// URL";
+
 /// Rejects a set that is not 1..=4 pools, whose weights do not sum to 100,
-/// or whose URL is not `stratum+tcp://` or `stratum+ssl://`.
+/// or whose URL is not `stratum+tcp://`. A TLS URL gets its own message.
 pub fn validate(pools: &[PoolEntry]) -> Result<(), &'static str> {
     if pools.is_empty() || pools.len() > MAX_POOLS {
         return Err("need 1 to 4 pools");
@@ -138,18 +145,38 @@ pub fn validate(pools: &[PoolEntry]) -> Result<(), &'static str> {
         return Err("weights must sum to 100");
     }
     for pool in pools {
-        if !stratum_url(&pool.url) {
-            return Err("url must be stratum+tcp:// or stratum+ssl://");
-        }
+        check_url(&pool.url)?;
     }
     Ok(())
 }
 
+/// Accepts `stratum+tcp://host...` only. A TLS scheme is an error rather
+/// than a silent downgrade to plaintext.
+pub fn check_url(url: &str) -> Result<(), &'static str> {
+    if tls_url(url) {
+        return Err(TLS_UNSUPPORTED);
+    }
+    if stratum_url(url) {
+        Ok(())
+    } else {
+        Err("url must be stratum+tcp://")
+    }
+}
+
 pub fn stratum_url(url: &str) -> bool {
-    let rest = url
-        .strip_prefix("stratum+tcp://")
-        .or_else(|| url.strip_prefix("stratum+ssl://"));
-    matches!(rest, Some(host) if !host.is_empty())
+    matches!(url.strip_prefix("stratum+tcp://"), Some(host) if !host.is_empty())
+}
+
+/// A URL whose scheme asks for TLS: `stratum+ssl://`, `stratum+tls://`,
+/// `ssl://`, `tls://` and the like, in any case.
+pub fn tls_url(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once("://") else {
+        return false;
+    };
+    scheme
+        .to_ascii_lowercase()
+        .split('+')
+        .any(|part| part == "ssl" || part == "tls")
 }
 
 /// Loads `pools.conf`, or migrates a legacy `pool.conf` into one pool at
@@ -163,10 +190,10 @@ pub fn load_pools() -> Vec<PoolEntry> {
 /// pool at 100% is built from `MUJINA_POOL_URL`, `MUJINA_POOL_USER` and
 /// `MUJINA_POOL_PASS`. Nothing is baked into the binary.
 pub fn effective_pools() -> Vec<PoolEntry> {
-    let mut pools = load_pools();
+    let mut pools = usable_pools(load_pools());
     if pools.is_empty() {
         if let Ok(url) = std::env::var("MUJINA_POOL_URL")
-            && stratum_url(&url)
+            && accept_at_startup(&url)
         {
             pools.push(PoolEntry {
                 url,
@@ -189,6 +216,24 @@ pub fn effective_pools() -> Vec<PoolEntry> {
         pools[0].pass = pass;
     }
     pools
+}
+
+/// Drops saved pools the daemon cannot dial, logging why. A file written
+/// before TLS was refused may still hold a `stratum+ssl://` pool; it is
+/// skipped with an error instead of being dialed as plaintext TCP.
+pub fn usable_pools(mut pools: Vec<PoolEntry>) -> Vec<PoolEntry> {
+    pools.retain(|pool| accept_at_startup(&pool.url));
+    pools
+}
+
+fn accept_at_startup(url: &str) -> bool {
+    match check_url(url) {
+        Ok(()) => true,
+        Err(reason) => {
+            error!(url = %url, reason, "Pool url refused");
+            false
+        }
+    }
 }
 
 pub fn load_pools_from(pools_path: &Path, legacy_path: &Path) -> Vec<PoolEntry> {
@@ -382,7 +427,7 @@ mod tests {
                 weight: 60,
             },
             PoolEntry {
-                url: "stratum+ssl://b.example:3333".into(),
+                url: "stratum+tcp://b.example:3334".into(),
                 user: "b.worker".into(),
                 pass: "y".into(),
                 weight: 40,
@@ -407,6 +452,50 @@ mod tests {
         five.push(pools[0].clone());
         five.push(pools[0].clone());
         assert!(validate(&five).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tls_urls_are_refused_not_downgraded() {
+        for url in [
+            "stratum+ssl://pool.example:3333",
+            "STRATUM+SSL://pool.example:3333",
+            "stratum+tls://pool.example:3333",
+            "ssl://pool.example:3333",
+            "tls://pool.example:3333",
+        ] {
+            assert!(tls_url(url), "{url}");
+            assert_eq!(check_url(url), Err(TLS_UNSUPPORTED), "{url}");
+        }
+        assert_eq!(check_url("stratum+tcp://pool.example:3333"), Ok(()));
+        assert!(!tls_url("stratum+tcp://ssl.example:3333"));
+        let set = [PoolEntry {
+            url: "stratum+ssl://pool.example:3333".into(),
+            user: "worker".into(),
+            pass: "x".into(),
+            weight: 100,
+        }];
+        assert_eq!(validate(&set), Err(TLS_UNSUPPORTED));
+    }
+
+    #[test]
+    fn a_saved_tls_pool_is_skipped_at_startup() {
+        let dir = temp_path("tls_parse");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("pool.conf");
+        let pools_path = dir.join("pools.conf");
+        // Written by hand: save_pools would refuse this set.
+        std::fs::write(
+            &pools_path,
+            "0.url=stratum+ssl://a.example:3333\n0.user=worker\n0.pass=x\n0.weight=60\n\
+             1.url=stratum+tcp://b.example:3333\n1.user=worker\n1.pass=x\n1.weight=40\n",
+        )
+        .unwrap();
+        let loaded = load_pools_from(&pools_path, &legacy);
+        assert_eq!(loaded.len(), 2);
+        let usable = usable_pools(loaded);
+        assert_eq!(usable.len(), 1);
+        assert_eq!(usable[0].url, "stratum+tcp://b.example:3333");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

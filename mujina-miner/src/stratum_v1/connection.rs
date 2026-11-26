@@ -66,9 +66,15 @@ impl Connection {
     /// Parses the URL, establishes TCP connection, and wraps it in a buffered
     /// connection. Supports both `stratum+tcp://` and plain `tcp://` schemes.
     pub async fn connect(url: &str) -> StratumResult<Self> {
+        // TLS is not implemented. Refuse rather than send credentials in
+        // plaintext to a port that expects a TLS handshake.
+        if crate::pool_config::tls_url(url) {
+            return Err(StratumError::ConnectionFailed(
+                crate::pool_config::TLS_UNSUPPORTED.to_string(),
+            ));
+        }
         let hostport = url
             .strip_prefix("stratum+tcp://")
-            .or_else(|| url.strip_prefix("stratum+ssl://"))
             .or_else(|| url.strip_prefix("tcp://"))
             .unwrap_or(url);
         let (host, port) = split_host_port(hostport)
@@ -334,6 +340,21 @@ mod tests {
         assert_eq!(ordered.len(), 3);
         assert!(split_host_port("solo.atlaspool.io:3333").unwrap().0 == "solo.atlaspool.io");
         assert_eq!(split_host_port("solo.atlaspool.io:3333").unwrap().1, 3333);
+    }
+
+    #[tokio::test]
+    async fn ssl_url_is_refused_without_a_plaintext_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let err = match Connection::connect(&format!("stratum+ssl://{addr}")).await {
+            Ok(_) => panic!("stratum+ssl:// must not connect over plaintext TCP"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not supported"), "{err}");
+        // Nothing reached the socket.
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept()).await;
+        assert!(accepted.is_err(), "no TCP connection should be made");
     }
 
     #[tokio::test]
