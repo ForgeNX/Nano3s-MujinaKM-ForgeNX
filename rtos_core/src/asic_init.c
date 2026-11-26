@@ -117,6 +117,9 @@ static int a3197s_configure_regs(uint8_t miner_id)
 	a3197s_set_reg(miner_id, REG_UNK_4C0, 0x0001FFFF);
 	a3197s_set_reg(miner_id, REG_UNK_4C4, 0x00040000);
 	a3197s_set_reg(miner_id, REG_UNK_4CC, 0x00000190);
+	/* TOPRX_EN_0 (0x4e0): Canaan a3197s_config.c writes all five TOPRX_EN
+	 * words (0x4e0..0x4f0); this list started at 0x4e4. */
+	a3197s_set_reg(miner_id, REG_TOPRX_EN_0, 0xFFFFFFFF);
 	a3197s_set_reg(miner_id, REG_RFU4, 0xFFFFFFFF);
 	a3197s_set_reg(miner_id, REG_RFU5, 0xFFFFFFFF);
 	a3197s_set_reg(miner_id, REG_RFU6, 0xFFFFFFFF);
