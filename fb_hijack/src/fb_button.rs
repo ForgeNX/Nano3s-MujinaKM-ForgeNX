@@ -1,21 +1,17 @@
 //! Button controller for Avalon Nano3s.
-//! event2 is exclusively grabbed for display/mode control; event1 supplies
-//! audible confirmation through the PWM beeper. event0 (system reset) is not touched.
+//! event2 is exclusively grabbed for display/mode control; presses are
+//! silent (no beeper). event0 (system reset) is not touched.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_int, c_ulong};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const BUTTON_DEV: &str = "/dev/input/event2";
-const BEEPER_DEV: &str = "/dev/input/event1";
 const PAGE_FILE: &str = "/tmp/fb_page";
 const EV_KEY: u16 = 0x01;
-const EV_SND: u16 = 0x12;
-const EV_SYN: u16 = 0x00;
-const SND_TONE: u16 = 0x02;
 const EVIOCGRAB: c_ulong = 0x4004_4590;
 
 #[repr(C)]
@@ -24,23 +20,6 @@ struct PollFd { fd: c_int, events: i16, revents: i16 }
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
-}
-
-fn write_event(file: &mut File, typ: u16, code: u16, value: i32) -> std::io::Result<()> {
-    // struct input_event on the K230's 64-bit Linux ABI: timeval + type/code/value.
-    let mut event = [0u8; 24];
-    event[16..18].copy_from_slice(&typ.to_ne_bytes());
-    event[18..20].copy_from_slice(&code.to_ne_bytes());
-    event[20..24].copy_from_slice(&value.to_ne_bytes());
-    file.write_all(&event)
-}
-
-fn beep(beeper: &mut File, millis: u64) {
-    let _ = write_event(beeper, EV_SND, SND_TONE, 2200);
-    let _ = write_event(beeper, EV_SYN, 0, 0);
-    thread::sleep(Duration::from_millis(millis));
-    let _ = write_event(beeper, EV_SND, SND_TONE, 0);
-    let _ = write_event(beeper, EV_SYN, 0, 0);
 }
 
 // REMOVED (2026-08-06): cgminer()/CGMINER_API/next_mode()/
@@ -99,16 +78,14 @@ fn main() {
         .unwrap_or_else(|e| panic!("open {BUTTON_DEV}: {e}"));
     let grabbed = unsafe { ioctl(button.as_raw_fd(), EVIOCGRAB, 1i32) };
     if grabbed != 0 { panic!("EVIOCGRAB {BUTTON_DEV} failed: {}", std::io::Error::last_os_error()); }
-    let mut beeper = OpenOptions::new().write(true).open(BEEPER_DEV)
-        .unwrap_or_else(|e| panic!("open {BEEPER_DEV}: {e}"));
     eprintln!("fb_button: exclusively controlling {BUTTON_DEV}; event0 reset remains unchanged");
 
     let mut last_press: Option<Instant> = None;
     let mut event = [0u8; 24];
     loop {
         // Immediate response on key-down: toggle_page() fires instantly on
-        // initial button press (with 150ms debounce) alongside the audible
-        // feedback beep, eliminating the artificial release-lag and debounce tax.
+        // initial button press (with 150ms debounce), eliminating the
+        // artificial release-lag and debounce tax.
         let mut fds = PollFd { fd: button.as_raw_fd(), events: 1, revents: 0 };
         let ready = unsafe { poll(&mut fds, 1, -1) };
         if ready < 0 || button.read_exact(&mut event).is_err() { continue; }
@@ -120,7 +97,6 @@ fn main() {
             if last_press.map(|t| now.duration_since(t) > Duration::from_millis(150)).unwrap_or(true) {
                 last_press = Some(now);
                 toggle_page();
-                beep(&mut beeper, 25);
             }
         }
     }
