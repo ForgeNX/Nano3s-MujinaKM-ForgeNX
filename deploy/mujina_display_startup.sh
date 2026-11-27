@@ -77,23 +77,25 @@ fi
     sleep 3
 
     while true; do
-        MUJINA_NANO3S_ENABLE=1 MUJINA_API_LISTEN=0.0.0.0:80 MUJINA_POOL_URL=stratum+tcp://pool.256foundation.org:3333 MUJINA_POOL_USER=YOUR_WALLET.YOUR_WORKER /data/mujina-minerd > /data/mujina-minerd.log 2>&1
+        MUJINA_NANO3S_ENABLE=1 MUJINA_API_LISTEN=0.0.0.0:80 MUJINA_POOL_URL=stratum+tcp://pool.256foundation.org:3333 MUJINA_POOL_USER=YOUR_WALLET.YOUR_WORKER /data/mujina-minerd >> /data/mujina-minerd.log 2>&1
         sleep 3
     done
 ) &
 
 # [5] Log size watchdog:
-# Checks mujina-minerd.log every 5 minutes; if > 5MB, restart process to truncate cleanly.
+# Checks mujina-minerd.log every 5 minutes; if > 5MB, keeps the last 1MB in
+# mujina-minerd.log.1 and truncates the live log in place. minerd is NOT
+# killed: a SIGTERM restart re-opens the rtos_core IPC, which can block in
+# nano3s_ipc_open until watchdog [6] reboots the unit. minerd writes with
+# O_APPEND (">>" above), so the truncate takes effect immediately.
 (
     while true; do
         sleep 300
         if [ -f /data/mujina-minerd.log ]; then
             SIZE=$(wc -c /data/mujina-minerd.log 2>/dev/null | awk '{print $1}')
             if [ -n "$SIZE" ] && [ "$SIZE" -gt 5242880 ]; then
-                PID=$(pidof mujina-minerd)
-                if [ -n "$PID" ]; then
-                    kill "$PID"
-                fi
+                tail -c 1048576 /data/mujina-minerd.log > /data/mujina-minerd.log.1 2>/dev/null
+                : > /data/mujina-minerd.log
             fi
         fi
     done
