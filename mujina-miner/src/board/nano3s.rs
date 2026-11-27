@@ -280,7 +280,7 @@ const NANO3S_EXPECTED_HASHRATE_GHS: f64 = 100.0;
 const NANO3S_MAX_SANE_DIFFICULTY: u64 = 100_000_000_000;
 
 /// Power-target voltage loop: given a target power in watts
-/// (`MUJINA_NANO3S_POWER_TARGET_W`, unset = feature off), steps core
+/// (set from the dashboard/API and persisted in tuning.conf; unset = off), steps core
 /// voltage up when measured power is below target and down when above,
 /// based on `ina_power_w` feedback (see `read_power_estimate()`), via the
 /// same live-tuning IPC path the dashboard/API use.
@@ -3317,11 +3317,11 @@ fn run_worker(
     ) {
         None
     } else {
-        persisted_tuning.power_target_w.or_else(|| {
-            std::env::var("MUJINA_NANO3S_POWER_TARGET_W")
-                .ok()
-                .and_then(|s| s.trim().parse::<f64>().ok())
-        })
+        // Only a target the user actually set (tuning.conf). The old
+        // MUJINA_NANO3S_POWER_TARGET_W env fallback (62 W, baked into the
+        // startup script) silently started this loop under Manual and
+        // walked 302 MHz @ 3808 mV down to 3496 mV on test.11.
+        persisted_tuning.power_target_w
     };
     let mut last_effective_safety_w: f64 = POWER_TARGET_SAFETY_W;
     let mut psu_over_ticks: u32 = 0;
