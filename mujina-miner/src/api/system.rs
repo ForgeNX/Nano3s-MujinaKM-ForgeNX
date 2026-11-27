@@ -129,7 +129,7 @@ mod tests {
             can_restart_miner: false,
             pool_apply: "reboot",
             shared_rail: true,
-            ceiling_w: Some(112.0),
+            ceiling_w: Some(130.0),
             psu_contract_w: Some(140.0),
             boards: vec![SystemBoard {
                 name: "nano3s-0".into(),
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(v["device"]["can_reboot"], true);
         assert_eq!(v["device"]["can_restart_miner"], false);
         assert_eq!(v["pool"], json!({ "endpoint": "/api/v0/pool", "apply": "reboot" }));
-        assert_eq!(v["power"], json!({ "shared_rail": true, "ceiling_w": 112.0, "psu_contract_w": 140.0 }));
+        assert_eq!(v["power"], json!({ "shared_rail": true, "ceiling_w": 130.0, "psu_contract_w": 140.0 }));
         let b = &v["boards"][0];
         assert_eq!(b["name"], "nano3s-0");
         assert_eq!(b["caps"]["chip_grid"], "per_chip");
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn ceiling_needs_a_detected_contract() {
-        assert_eq!(ceiling_if_known(Some(140.0), 112.0), Some(112.0));
+        assert_eq!(ceiling_if_known(Some(140.0), 130.0), Some(130.0));
         assert_eq!(ceiling_if_known(None, 134.0), None);
         assert_eq!(ceiling_if_known(Some(f64::INFINITY), 134.0), None);
     }

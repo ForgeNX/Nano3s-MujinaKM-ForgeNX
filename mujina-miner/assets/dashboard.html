@@ -1116,8 +1116,7 @@
     <div class="row" style="margin-top:10px">
       <label for="psuModeSelect">Power Profile</label>
       <select id="psuModeSelect" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
-        <option value="stock">Standard USB-PD (112W Safe · 80% duty)</option>
-        <option value="aggressive">Aggressive PD (130W · Canaan High Match)</option>
+        <option value="stock">Factory USB-PD (130W cap)</option>
         <option value="custom">Mean Well / Custom DC (Overclock Bypass)</option>
       </select>
     </div>
@@ -1126,7 +1125,7 @@
       <input type="number" id="psuCustomInput" name="psu_power_w" min="50" max="140" step="1" value="135" autocomplete="off" style="width:90px">
     </div>
     <div id="psuOverclockWarning" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(255,170,0,0.12);border:1px solid rgba(255,170,0,0.3);color:var(--amber,#ffaa00);font-size:12px;line-height:1.4">
-      ⚠️ <strong>Overclock / Headroom Warning:</strong> Exceeds the standard 80% USB-PD continuous duty rating. Requires a high-grade 140W+ GaN adapter or a dedicated Mean Well DC power supply (e.g. 24–28V via XT30). Board VRM ceiling (140W) and thermal trip backstops remain permanently enforced.
+      ⚠️ <strong>Overclock / Headroom Warning:</strong> Sets the board ceiling yourself instead of the factory 130&nbsp;W cap. Requires a high-grade 140W+ GaN adapter or a dedicated Mean Well DC power supply (e.g. 24–28V via XT30). Board VRM ceiling (140W) and thermal trip backstops remain permanently enforced.
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
       <button class="btn pri wbtn" id="psuApplyBtn" type="button">Apply Power Profile</button>
@@ -1204,12 +1203,13 @@
         <option value="custom">Custom</option>
         <option value="174,194,214,234">LOW — 174-234MHz · 62W</option>
         <option value="302,322,342,362" selected>MID — 302-362MHz · 95W</option>
-        <option value="396,416,436,456">HIGH — 396-456MHz · 133W</option>
+        <option value="396,416,436,456">HIGH — 396-456MHz · 130W</option>
       </select>
       <small style="color:var(--dim);display:block;margin-top:4px">
         Canaan's official Nano 3S rows (<code>board_cali_nano3s.h</code>). A mode sets the clock and power target;
         its voltage is only the starting seed: the rail then walks 26&nbsp;mV every 5&nbsp;s toward the
-        power target (Canaan FIT_POUT) and never starts below the current rail.
+        power target (Canaan FIT_POUT) and never starts below the current rail. High stops at 130&nbsp;W
+        on the factory supply (Canaan's row is 133&nbsp;W); an aftermarket PSU ceiling replaces that cap.
       </small>
     </div>
     <div class="row">
@@ -1221,8 +1221,8 @@
       <input type="number" id="tuneVolt" name="manual_core_voltage_mv" min="3200" max="3990" step="1" value="3300" autocomplete="off">
     </div>
     <div class="row" id="tunePowerRow">
-      <label for="tunePowerTarget">Power Target <small style="color:var(--dim)">W (power-target loop, blank = leave unchanged)</small></label>
-      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="137" step="0.1" value="95" autocomplete="off">
+      <label for="tunePowerTarget">Power Target <small style="color:var(--dim)">W (power-target loop, capped at the PSU ceiling, blank = leave unchanged)</small></label>
+      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="130" step="0.1" value="95" autocomplete="off">
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">
       <button class="btn pri wbtn" id="tuneApply">Apply Mode</button>
@@ -2369,7 +2369,8 @@ async function tick() {
 const TUNE_PRESETS = {
   '174,194,214,234': { freq: [174, 194, 214, 234], volt: 3200, power_target: 62.0, temp_target: 80.0 },
   '302,322,342,362': { freq: [302, 322, 342, 362], volt: 3300, power_target: 95.0, temp_target: 85.0 },
-  '396,416,436,456': { freq: [396, 416, 436, 456], volt: 3450, power_target: 133.0, temp_target: 90.0 },
+  // High: Canaan's row is 133 W; ours stops at the 130 W factory cap.
+  '396,416,436,456': { freq: [396, 416, 436, 456], volt: 3450, power_target: 130.0, temp_target: 90.0 },
 };
 function syncTunePreset() {
   const v = $('tunePreset').value;
@@ -2544,8 +2545,7 @@ const NERDQX_PSU_PRESETS = [
 ];
 
 const NANO3S_PSU_PRESETS = [
-  ['stock', 'Standard USB-PD (112W Safe · 80% duty)'],
-  ['aggressive', 'Aggressive PD (130W · Canaan High Match)'],
+  ['stock', 'Factory USB-PD (130W cap)'],
   ['custom', 'Mean Well / Custom DC (Overclock Bypass)'],
 ];
 
@@ -2590,9 +2590,11 @@ async function loadPsuConfig() {
 
     const bus = d.bus_v != null ? d.bus_v.toFixed(1) + ' V' : 'unknown';
     const detected = d.detected_ceiling_w != null ? d.detected_ceiling_w + ' W' : 'none';
-    const eff = d.effective_ceiling_w != null ? (typeof d.effective_ceiling_w === 'number' ? d.effective_ceiling_w.toFixed(0) : d.effective_ceiling_w) + ' W' : '112 W';
+    const eff = d.effective_ceiling_w != null ? (typeof d.effective_ceiling_w === 'number' ? d.effective_ceiling_w.toFixed(0) : d.effective_ceiling_w) + ' W' : '130 W';
     const ov = d.override_max_w;
     PSU_CEILING_W = typeof d.effective_ceiling_w === 'number' ? d.effective_ceiling_w : null;
+    // Power target input: up to the active ceiling, never past the 137 W trip.
+    $('tunePowerTarget').max = String(Math.min(PSU_CEILING_W != null ? PSU_CEILING_W : 130, 137));
 
     $('psuCurStatus').innerHTML = 'Rail: <strong>' + bus + '</strong> · Detected PD: <strong>' + detected + '</strong> · Active Ceiling: <strong>' + eff + '</strong>';
 
@@ -2600,10 +2602,6 @@ async function loadPsuConfig() {
       $('psuModeSelect').value = 'stock';
       show('psuCustomRow', false);
       show('psuOverclockWarning', false);
-    } else if (ov === 130) {
-      $('psuModeSelect').value = 'aggressive';
-      show('psuCustomRow', false);
-      show('psuOverclockWarning', true);
     } else {
       $('psuModeSelect').value = 'custom';
       show('psuCustomRow', true);
@@ -2626,9 +2624,6 @@ function syncPsuMode() {
   if (mode === 'stock') {
     show('psuCustomRow', false);
     show('psuOverclockWarning', false);
-  } else if (mode === 'aggressive') {
-    show('psuCustomRow', false);
-    show('psuOverclockWarning', true);
   } else if (mode === 'custom') {
     show('psuCustomRow', true);
     show('psuOverclockWarning', true);
@@ -2660,8 +2655,6 @@ async function applyPsuProfile() {
   let target = null;
   if (mode === 'stock') {
     target = null;
-  } else if (mode === 'aggressive') {
-    target = 130.0;
   } else if (mode === 'custom') {
     const val = parseFloat($('psuCustomInput').value);
     if (isNaN(val) || val < 50 || val > 140) {
@@ -2675,7 +2668,7 @@ async function applyPsuProfile() {
   lockWrites();
   try {
     await sendJson('PATCH', '/api/v0/boards/' + encodeURIComponent(name) + '/psu', { override_max_w: target });
-    const label = mode === 'stock' ? 'Standard 112W Safe PD' : mode === 'aggressive' ? 'Aggressive 130W' : target + 'W Custom Ceiling';
+    const label = mode === 'stock' ? 'Factory 130W cap' : target + 'W Custom Ceiling';
     setMsg('psuMsg', 'Power profile saved ✓ (' + label + ')', true);
     setTimeout(loadPsuConfig, 1500);
     if (typeof pollOwnerTune === 'function') setTimeout(pollOwnerTune, 1500);

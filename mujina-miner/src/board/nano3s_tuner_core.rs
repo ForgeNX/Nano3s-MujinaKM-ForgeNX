@@ -845,8 +845,8 @@ impl AutoTuner {
             ) {
                 // In hashrate target mode or MaxHash, the power draw is not bounded
                 // by modest profile limits: adopt the PSU supply ceiling directly
-                // (honoring user overrides like 140 W or PD derating like 112 W)
-                // rather than clamping down to factory calibration (133 W).
+                // (honoring user overrides like 140 W, the 130 W factory cap
+                // or 80 % SPR derating) rather than the profile's own cap.
                 caps.power_w = ceiling;
             } else {
                 caps.power_w = caps.power_w.min(ceiling);

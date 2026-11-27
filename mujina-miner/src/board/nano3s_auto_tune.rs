@@ -40,7 +40,8 @@ pub(crate) const AUTO_TUNE_SAFETY_SETTLE_CYCLES: u32 = 1;
 pub(crate) const AUTO_TUNE_POWER_SETTLE_CYCLES: u32 = 4;
 
 /// Margin (W) the tuner's own power cap sits below `effective_safety_w`, so
-/// the tuner backs the clock off before aadhi's 137 W / PD safety trip fires.
+/// the tuner backs the clock off before aadhi's 137 W / PD safety trip fires
+/// (on the factory supply the 130 W cap is lower still).
 pub(crate) const AUTO_TUNE_POWER_MARGIN_W: f32 = 3.0;
 
 /// The four PLL domains sit 20 MHz apart (210/230/250/270 ... 420/440/460/480).
@@ -74,8 +75,9 @@ pub(crate) const BACKSTOP_FLOOR_MHZ: u32 = 100;
 /// - caps: Canaan's rows (Low 62 W / 80 C, Mid 95 W / 85 C, High 133 W /
 ///   90 C) mapped the way IxTech's `envelope_from_cali` maps a cali file:
 ///   Quiet = Low, Efficient = (Mid W, Low C), Balanced = (Mid W, High C),
-///   MaxHash = High. Every cap is further clamped at runtime by
-///   `auto_tune_power_ceiling(effective_safety_w)`.
+///   MaxHash = High, except that MaxHash and the hashrate target stop at
+///   our 130 W `FACTORY_CAP_W` instead of 133 W. Every cap is further clamped
+///   at runtime by `auto_tune_power_ceiling(effective_safety_w)`.
 /// - max_fail_rate_pct 4: clean points on this unit measure 0.7-2.9 %
 ///   (SmartSpeed spd_dh); IxTech's 10 % let trims settle on dirty points.
 pub(crate) const NANO3S_ENVELOPE: TuneEnvelope = TuneEnvelope {
@@ -92,9 +94,9 @@ pub(crate) const NANO3S_ENVELOPE: TuneEnvelope = TuneEnvelope {
     quiet: CapLimits { temp_c: canaan::ROW_LOW.temp_c, power_w: canaan::ROW_LOW.power_w },
     efficient: CapLimits { temp_c: canaan::ROW_LOW.temp_c, power_w: canaan::ROW_MID.power_w },
     balanced: CapLimits { temp_c: canaan::ROW_HIGH.temp_c, power_w: canaan::ROW_MID.power_w },
-    max_hash: CapLimits { temp_c: canaan::ROW_HIGH.temp_c, power_w: canaan::ROW_HIGH.power_w },
+    max_hash: CapLimits { temp_c: canaan::ROW_HIGH.temp_c, power_w: canaan::FACTORY_CAP_W as f32 },
     target_temp_c: canaan::ROW_HIGH.temp_c,
-    target_hashrate_power_w: canaan::ROW_HIGH.power_w,
+    target_hashrate_power_w: canaan::FACTORY_CAP_W as f32,
     target_power_headroom: 1.05,
     max_fail_rate_pct: Some(4.0),
     average_judgement: true,
@@ -188,8 +190,10 @@ pub(crate) fn parse_cali(text: &str) -> Option<[CaliMode; 3]> {
 /// Balanced gets stock Medium's power budget and a cap high enough for its
 /// fan target (cap - 5) to match stock Medium's ~85 C chips. Frequency
 /// range, voltage ceiling (3800), step and forbidden voltage stay the
-/// constants; the PSU ceiling is applied on top at runtime.
+/// constants; the PSU ceiling is applied on top at runtime. MaxHash and the
+/// hashrate target stop at `FACTORY_CAP_W` (130 W) even if mode2 says more.
 pub(crate) fn envelope_from_cali(c: &[CaliMode; 3]) -> TuneEnvelope {
+    let top_w = c[2].power_w.min(canaan::FACTORY_CAP_W as f32);
     TuneEnvelope {
         // A cali row voltage is a seed; the V/F window in `AutoTune` does
         // the real bounding, so the floor stays Canaan's VOL_MIN.
@@ -197,9 +201,9 @@ pub(crate) fn envelope_from_cali(c: &[CaliMode; 3]) -> TuneEnvelope {
         quiet: CapLimits { temp_c: c[0].temp_c, power_w: c[0].power_w },
         efficient: CapLimits { temp_c: c[0].temp_c, power_w: c[1].power_w },
         balanced: CapLimits { temp_c: c[2].temp_c, power_w: c[1].power_w },
-        max_hash: CapLimits { temp_c: c[2].temp_c, power_w: c[2].power_w },
+        max_hash: CapLimits { temp_c: c[2].temp_c, power_w: top_w },
         target_temp_c: c[2].temp_c,
-        target_hashrate_power_w: c[2].power_w,
+        target_hashrate_power_w: top_w,
         ..NANO3S_ENVELOPE
     }
 }
@@ -850,15 +854,23 @@ pub(crate) fn domain_freqs(base_mhz: f32) -> [u32; 4] {
 
 /// PSU-derived power cap handed to the tuner each tick.
 ///
-/// Continuous ceiling = min(80 % of the detected PD contract, safety trip -
-/// 3 W). On the 140 W EPR supply that is 112 W. An undetected contract is
-/// `INFINITY`, which leaves the safety-trip bound.
+/// Continuous ceiling = min(PD allowance, 130 W, safety trip - 3 W). The PD
+/// allowance is 130 W (`FACTORY_CAP_W`) on the 140 W EPR contract, which is
+/// a spec-exact 5 A pairing, and 80 % of the contract on the smaller SPR
+/// tiers, whose current is only assumed. IxTech applied 80 % to EPR too (112
+/// W). An undetected contract is `INFINITY` and gets the 130 W cap.
 pub(crate) fn auto_tune_power_ceiling(pd_contract_w: f64, effective_safety_w: f64) -> f32 {
-    let by_pd = (pd_contract_w * PD_CONTINUOUS_FRACTION) as f32;
-    by_pd.min((effective_safety_w as f32) - AUTO_TUNE_POWER_MARGIN_W).max(0.0)
+    let by_pd = if pd_contract_w >= canaan::EPR_CONTRACT_W {
+        canaan::FACTORY_CAP_W
+    } else {
+        pd_contract_w * PD_CONTINUOUS_FRACTION
+    };
+    (by_pd.min(canaan::FACTORY_CAP_W) as f32)
+        .min((effective_safety_w as f32) - AUTO_TUNE_POWER_MARGIN_W)
+        .max(0.0)
 }
 
-/// Fraction of the PD contract the tuner may draw continuously.
+/// Fraction of an SPR PD contract the tuner may draw continuously.
 pub(crate) const PD_CONTINUOUS_FRACTION: f64 = 0.8;
 
 /// Emergency clock drop at/above the 97 C backstop.
@@ -1634,14 +1646,16 @@ mod tests {
 
     #[test]
     fn power_ceiling_and_backstop() {
-        // 140 W EPR supply: 80 % = 112 W beats safety trip 137 - 3.
-        assert_eq!(auto_tune_power_ceiling(140.0, 137.0), 112.0);
+        // 140 W EPR supply: our 130 W cap beats safety trip 137 - 3.
+        assert_eq!(auto_tune_power_ceiling(140.0, 137.0), 130.0);
         // 100 W SPR contract: 80 W, safety trip (100 - margin) is higher.
         assert_eq!(auto_tune_power_ceiling(100.0, 97.0), 80.0);
         // Override/contract looser than the trip: the trip - 3 W wins.
-        assert_eq!(auto_tune_power_ceiling(200.0, 137.0), 134.0);
+        assert_eq!(auto_tune_power_ceiling(200.0, 137.0), 130.0);
         // No PD reading (INFINITY): trip - 3 W.
-        assert_eq!(auto_tune_power_ceiling(f64::INFINITY, 137.0), 134.0);
+        assert_eq!(auto_tune_power_ceiling(f64::INFINITY, 137.0), 130.0);
+        // A low trip still wins over the cap.
+        assert_eq!(auto_tune_power_ceiling(140.0, 120.0), 117.0);
         assert_eq!(auto_tune_power_ceiling(1.0, 1.0), 0.0);
         assert_eq!(backstop_freqs([338, 358, 378, 398]), [308, 328, 348, 368]);
         assert_eq!(backstop_freqs([110, 120, 130, 140]), [100, 100, 100, 110]);
@@ -1739,7 +1753,7 @@ mod tests {
         assert_eq!((e.quiet.temp_c, e.quiet.power_w), (80.0, 62.0));
         assert_eq!((e.efficient.temp_c, e.efficient.power_w), (80.0, 95.0));
         assert_eq!((e.balanced.temp_c, e.balanced.power_w), (90.0, 95.0));
-        assert_eq!((e.max_hash.temp_c, e.max_hash.power_w), (90.0, 133.0));
+        assert_eq!((e.max_hash.temp_c, e.max_hash.power_w), (90.0, 130.0));
         // Hard limits and tuner behavior come from the constants.
         assert_eq!(e.max_voltage_mv, 3990);
         assert_eq!(e.forbidden_voltages_mv, &[3600]);

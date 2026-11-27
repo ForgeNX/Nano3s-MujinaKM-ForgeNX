@@ -1326,9 +1326,11 @@ pub(crate) fn read_psu_status() -> (Option<f64>, Option<bool>, Option<f64>, Opti
         // Explicit continuous power ceiling override (e.g. 130W Aggressive, 140W Mean Well)
         override_w.clamp(40.0, 140.0)
     } else {
-        detected_ceiling_w
-            .map(|w| (w * auto_tune::PD_CONTINUOUS_FRACTION).min(POWER_TARGET_SAFETY_W - PD_CEILING_MARGIN_W))
-            .unwrap_or(POWER_TARGET_SAFETY_W - PD_CEILING_MARGIN_W)
+        // Same ceiling the worker hands the tuner: 130 W on the 140 W EPR
+        // contract (or with no reading), 80 % of smaller PD contracts.
+        let pd = detected_ceiling_w.unwrap_or(f64::INFINITY);
+        let safety = POWER_TARGET_SAFETY_W.min(pd - PD_CEILING_MARGIN_W);
+        auto_tune::auto_tune_power_ceiling(pd, safety) as f64
     };
     (bus_v, attached, detected_ceiling_w, override_max_w, effective_ceiling_w)
 }
@@ -3451,8 +3453,9 @@ fn run_worker(
         );
     } else {
         eprintln!(
-            "[nano3s] auto-tune: {} missing/invalid, using Canaan board_cali_nano3s.h rows (Low 62W/80C, Mid 95W/85C, High 133W/90C)",
-            auto_tune::CALI_PATH
+            "[nano3s] auto-tune: {} missing/invalid, using Canaan board_cali_nano3s.h rows (Low 62W/80C, Mid 95W/85C, High 133W/90C; MaxHash/High capped at {:.0}W)",
+            auto_tune::CALI_PATH,
+            canaan::FACTORY_CAP_W
         );
     }
     let mut auto_tuner = AutoTune::with_envelope_and_cali(auto_tune_env, auto_tune_cali);
@@ -3513,6 +3516,11 @@ fn run_worker(
 
     // Canaan FIT_POUT cadence for the power-target loop.
     let mut next_fit = std::time::Instant::now();
+    // FIT_POUT goal cap (the tuner's continuous ceiling: 130 W on the
+    // factory supply, the override on an aftermarket one) and hysteresis.
+    let mut last_tuner_ceiling_w: f64 = canaan::FACTORY_CAP_W;
+    let mut fit_backed_off = false;
+    let mut fit_last_goal_w: Option<f64> = None;
 
     loop {
         rail_poll();
@@ -4177,11 +4185,23 @@ fn run_worker(
             next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
             if rail_idle() && pending_mode.is_none() {
                 let (_, _, fit_power_w) = read_power_estimate();
-                let goal_w = target_w.min(last_effective_safety_w - auto_tune::AUTO_TUNE_POWER_MARGIN_W as f64);
+                let cap_w = last_tuner_ceiling_w
+                    .min(last_effective_safety_w - auto_tune::AUTO_TUNE_POWER_MARGIN_W as f64);
+                let goal_w = target_w.min(cap_w);
+                if fit_last_goal_w.is_none_or(|g| (g - goal_w).abs() > 0.5) {
+                    fit_last_goal_w = Some(goal_w);
+                    fit_backed_off = false;
+                }
                 let cur_mv = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
-                if let Some(mv) =
-                    canaan::fit_pout_step(fit_power_w, goal_w, cur_mv, canaan::FIT_MIN_MV, canaan::FIT_MAX_MV)
-                {
+                if let Some(mv) = canaan::fit_pout_step_capped(
+                    fit_power_w,
+                    target_w,
+                    cap_w,
+                    &mut fit_backed_off,
+                    cur_mv,
+                    canaan::FIT_MIN_MV,
+                    canaan::FIT_MAX_MV,
+                ) {
                     eprintln!("[nano3s] fit-pout: power={fit_power_w:.1}W target={goal_w:.1}W rail {cur_mv} -> {mv} mV");
                     rail_request(mv);
                     last_applied_voltage_mv = Some(mv);
@@ -4308,6 +4328,7 @@ fn run_worker(
             }
 
             last_effective_safety_w = effective_safety_w;
+            last_tuner_ceiling_w = tuner_power_ceiling_w as f64;
             if let Some(target_w) = power_target_w
                 && power_w > effective_safety_w
             {
@@ -4566,7 +4587,11 @@ fn run_worker(
             // instead of fighting it.
             if auto_tuner.is_enabled() {
                 auto_tuner.set_power_ceiling(tuner_power_ceiling_w);
-                auto_tuner.set_power_safety(psu_override_max_w.map(|_| effective_safety_w as f32));
+                // Instantaneous trip 3 % over the continuous ceiling (133.9 W
+                // at 130 W), never above the PSU trip, so INA226 ripple at the
+                // cap doesn't fire an emergency back-off every few ticks. The
+                // override path already used 1.03x; the factory one now does too.
+                auto_tuner.set_power_safety(Some((effective_safety_w as f32).min(tuner_power_ceiling_w * 1.03)));
                 if auto_tuner.tick_due(std::time::Instant::now()) && status_age_ms <= 60_000 {
                     if !is_idle && !manual_pause && current_task.is_some() && st.paused != 0 {
                         consecutive_paused_ticks += 1;

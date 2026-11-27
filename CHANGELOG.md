@@ -1,5 +1,20 @@
 # Changelog
 
+## v5.2.0-ixcanaan.2 (Unreleased, Avalon Nano 3S)
+- **130 W on the factory supply**: on the 140 W EPR contract (and with no PD
+  reading) the continuous ceiling is now 130 W instead of IxTech's 80 %
+  (112 W). MaxHash, the hashrate target, the High preset (Canaan's row is
+  133 W) and FIT_POUT all stop at 130 W. Smaller PD contracts keep 80 %. An
+  aftermarket/custom PSU ceiling still replaces the cap, and the Aggressive
+  130 W option is gone because the factory setting now gives the same 130 W.
+- **No hunting at the cap**: once FIT_POUT steps down, it only steps up again
+  when power is 4.5 % under the goal (one 26 mV step is ~2.9 %). At the cap
+  power is never allowed above 130 W. The tuner's instantaneous trip sits 3 %
+  over the ceiling (133.9 W) on the factory supply too, as it already did for
+  overrides.
+- Unchanged safety: 137 W PSU trip and freq-ceiling, 3990 mV rail max,
+  90 C High / 97 C backstop.
+
 ## v5.2.0-ixcanaan.1 (Unreleased, Avalon Nano 3S)
 IxTech's v5.2.0 with Canaan's official A3197S data and a fixed autotuner.
 - **Official PLL order and tables**: A3197S PLL bring-up sequence, CPM

@@ -73,6 +73,20 @@ pub(crate) const FIT_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) const FIT_BAND_BELOW_W: f64 = 2.0;
 pub(crate) const FIT_BAND_ABOVE_W: f64 = 1.0;
 
+/// Our continuous board cap on the factory 140 W EPR supply. Canaan's High
+/// row says 133 W; this build stops at 130 W, leaving 7 W to the 137 W trip.
+/// MaxHash, the High preset and FIT_POUT all stop here. A user PSU override
+/// (aftermarket/custom supply) replaces this cap with its own value.
+pub(crate) const FACTORY_CAP_W: f64 = 130.0;
+/// PD contract at which [`FACTORY_CAP_W`] applies: the 28 V EPR tier, which is
+/// always exactly 5 A (140 W). Smaller contracts keep IxTech's 80 % rule.
+pub(crate) const EPR_CONTRACT_W: f64 = 140.0;
+/// After FIT_POUT has stepped down once, the rail only rises again when power
+/// falls this fraction of the goal below it. One 26 mV step moves ~2.9 % of
+/// board power (P ~ V^4.4 measured on this unit), more than Canaan's 3 W band
+/// near 130 W, so without this the rail hunts one step either side of the goal.
+pub(crate) const FIT_REARM_FRACTION: f64 = 0.045;
+
 /// Rail limits on the DC-DC grid: the first grid point at or above VOL_MIN
 /// (3210) and VOL_MAX (3990).
 pub(crate) const FIT_MIN_MV: i32 = grid_ceil(RAIL_MIN_MV as i32);
@@ -113,13 +127,37 @@ pub(crate) fn grid_step(mv: i32, dir: i32) -> i32 {
 /// One FIT_POUT decision: `Some(new_mv)` when the rail should move one step
 /// toward `target_w`, `None` inside the -2/+1 W band or at a limit.
 pub(crate) fn fit_pout_step(power_w: f64, target_w: f64, cur_mv: i32, lo_mv: i32, hi_mv: i32) -> Option<i32> {
+    let mut backed_off = false;
+    fit_pout_step_capped(power_w, target_w, f64::INFINITY, &mut backed_off, cur_mv, lo_mv, hi_mv)
+}
+
+/// FIT_POUT with the board cap and hysteresis. The goal is
+/// `min(target_w, cap_w)`. When the cap is what limits it, power may not sit
+/// above the cap at all (no +1 W band). Once a step down has happened
+/// (`backed_off`, which the caller clears when the goal changes), the rail
+/// only rises again below `goal - FIT_REARM_FRACTION * goal`, so it settles
+/// instead of hunting across the goal.
+pub(crate) fn fit_pout_step_capped(
+    power_w: f64,
+    target_w: f64,
+    cap_w: f64,
+    backed_off: &mut bool,
+    cur_mv: i32,
+    lo_mv: i32,
+    hi_mv: i32,
+) -> Option<i32> {
     if !(power_w > 0.0) || !target_w.is_finite() {
         return None;
     }
-    let dir = if power_w < target_w - FIT_BAND_BELOW_W {
-        1
-    } else if power_w > target_w + FIT_BAND_ABOVE_W {
+    let capped = cap_w.is_finite() && target_w >= cap_w;
+    let goal = if capped { cap_w } else { target_w };
+    let above = if capped { 0.0 } else { FIT_BAND_ABOVE_W };
+    let below = if *backed_off { (goal * FIT_REARM_FRACTION).max(FIT_BAND_BELOW_W) } else { FIT_BAND_BELOW_W };
+    let dir = if power_w > goal + above {
+        *backed_off = true;
         -1
+    } else if power_w < goal - below {
+        1
     } else {
         return None;
     };
@@ -278,6 +316,50 @@ mod tests {
         assert_eq!(fit_pout_step(50.0, 62.0, 3574, FIT_MIN_MV, FIT_MAX_MV), Some(3626));
         // No reading, no move.
         assert_eq!(fit_pout_step(0.0, 62.0, 3700, FIT_MIN_MV, FIT_MAX_MV), None);
+    }
+
+    /// Toy unit: board power ~ V^4.4, 130 W at 3964 mV (one 26 mV step is
+    /// ~3.8 W here). Walks High (target 133) under the 130 W cap and checks
+    /// it settles at or under 130 W and stops moving.
+    #[test]
+    fn fit_pout_settles_under_the_cap_without_hunting() {
+        let power = |mv: i32| 130.0 * (mv as f64 / 3964.0).powf(4.4);
+        for (start_mv, ripple) in [(3756, 0.0), (3756, 0.8), (3990, 0.8)] {
+            let mut mv = start_mv;
+            let mut backed_off = false;
+            let mut moves = Vec::new();
+            for i in 0..200 {
+                // deterministic +/- ripple on the INA226 reading
+                let p = power(mv) + if i % 2 == 0 { ripple } else { -ripple };
+                if let Some(n) =
+                    fit_pout_step_capped(p, 133.0, FACTORY_CAP_W, &mut backed_off, mv, FIT_MIN_MV, FIT_MAX_MV)
+                {
+                    moves.push(i);
+                    mv = n;
+                }
+            }
+            assert!(power(mv) <= FACTORY_CAP_W + 1e-9, "start {start_mv}: settled {mv} mV = {:.1} W", power(mv));
+            assert!(power(mv) >= FACTORY_CAP_W * (1.0 - FIT_REARM_FRACTION) - 4.0);
+            assert!(moves.iter().all(|&i| i < 40), "start {start_mv}: still moving late: {moves:?}");
+        }
+    }
+
+    #[test]
+    fn fit_pout_below_the_cap_keeps_canaans_band() {
+        let mut b = false;
+        // Mid 95 W under a 130 W cap: same as plain FIT_POUT.
+        assert_eq!(fit_pout_step_capped(95.9, 95.0, FACTORY_CAP_W, &mut b, 3808, FIT_MIN_MV, FIT_MAX_MV), None);
+        assert_eq!(fit_pout_step_capped(96.5, 95.0, FACTORY_CAP_W, &mut b, 3808, FIT_MIN_MV, FIT_MAX_MV), Some(3782));
+        assert!(b);
+        // Backed off: 92.5 W no longer re-raises (rearm 4.3 W), 90 W does.
+        assert_eq!(fit_pout_step_capped(92.5, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), None);
+        assert_eq!(fit_pout_step_capped(90.0, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), Some(3808));
+        // At the cap there is no +1 W band.
+        let mut b = false;
+        assert_eq!(fit_pout_step_capped(130.6, 133.0, 130.0, &mut b, 3964, FIT_MIN_MV, FIT_MAX_MV), Some(3938));
+        // An aftermarket 140 W override leaves High's 133 W goal alone.
+        let mut b = false;
+        assert_eq!(fit_pout_step_capped(130.6, 133.0, 140.0, &mut b, 3964, FIT_MIN_MV, FIT_MAX_MV), Some(3990));
     }
 
     #[test]
