@@ -1,5 +1,37 @@
 # Changelog
 
+## v5.2.0-ixcanaan.4 (Unreleased, Avalon Nano 3S)
+- **Per-chip manual tuning station**: a live dashboard at `/tuning#station`
+  (linked from the existing global LOW/MID/HIGH/Custom card). One Nano 3S
+  board panel (12 chips, 4 PLL domains, series stages 1–12) with pills for
+  chip temp (not a TMP75), average chip temp, Effective and Theo TH/s,
+  board voltage (V and mV), power, J/TH, HW errors + rate, and nonces.
+  Each chip has Expected/Effective/Temp/1m HW/HW Errors/Valid Nonces tiles
+  and Target Freq −25/−5/input/+5/+25. Apply is live; Save writes
+  `tuning.conf`; Revert restores. Offsets go out through the existing
+  Canaan PLL path and are clamped to 174–520 MHz and −150..+50 MHz from
+  the board base. Picking a Canaan row still zeroes per-chip offsets
+  (hardware, `tuning.conf`, and the station).
+- **Per-chip API** (same controls a future auto-tuner will drive; the
+  tuner itself is not in this release): `GET`/`PATCH /api/v0/boards/{name}/chip-targets`
+  and `POST .../chip-targets/save` and `.../revert`. The GET payload
+  includes per-chip Expected/Effective/temp/HW/nonces and board
+  power / J/TH / temps, so a tuner can prioritize low error rate, temp,
+  and expected vs effective.
+- **High-row hunt fix**: FIT_POUT re-arms at 7.5 % under the goal (120.25 W
+  at the 130 W cap) instead of 4.5 % (124.15 W), and the decision uses the
+  mean of the last 6 INA226 readings. A single ~123.9 W dip no longer
+  climbs from 3938 mV. If the latest reading is already over the cap, that
+  reading is used so the rail still steps down immediately and never sits
+  above 130 W.
+- **`/nano3s-detail` ghsspd / spd_dh**: if the chain totals arrive as 0
+  but the per-chip SmartSpeed fields are populated, the totals are filled
+  from the chips. The RTOS image is unchanged (521d1718); this is only a
+  dashboard-side fallback.
+- Unchanged from ixcanaan.3: multipool (PR #3 only), official A3197S PLL
+  order, Canaan Low/Mid/High rows, the 130 W factory ceiling, and global
+  manual freq/voltage/power-target on the dashboard.
+
 ## v5.2.0-ixcanaan.3 (Unreleased, Avalon Nano 3S)
 - **Multi-pool**: IxTech PR #3 (`80b4a22`) on top of ixcanaan.2. Up to four
   stratum pools, weighted 60 s slots on the single Nano 3S chain, failover
