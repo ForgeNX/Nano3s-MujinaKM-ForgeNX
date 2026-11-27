@@ -8,6 +8,7 @@ pub(crate) mod nano3s_auto_tune;
 pub(crate) mod nano3s_canaan;
 pub(crate) mod nano3s_tuner_core;
 pub(crate) mod nano3s_chip_tuner;
+pub(crate) mod nano3s_chip_station;
 #[cfg(test)]
 pub(crate) mod nano3s_chain_sim;
 pub mod pattern;

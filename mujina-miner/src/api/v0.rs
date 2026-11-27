@@ -52,6 +52,9 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(get_board))
         .routes(routes!(patch_board_tuning))
         .routes(routes!(patch_board_chip_clocks))
+        .routes(routes!(get_board_chip_targets, patch_board_chip_targets))
+        .routes(routes!(post_board_chip_targets_save))
+        .routes(routes!(post_board_chip_targets_revert))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
         .routes(routes!(get_board_psu, patch_board_psu))
@@ -335,6 +338,189 @@ async fn patch_board_chip_clocks(
     #[cfg(not(feature = "nano3s"))]
     {
         let _ = req;
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+
+fn board_known(state: &SharedState, name: &str) -> bool {
+    state
+        .board_registry
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .boards()
+        .into_iter()
+        .any(|b| b.name == name)
+}
+
+/// Live per-chip telemetry and saved/applied clocks for the tuning station
+/// and a future auto-tuner. The tuner is not implemented in this release.
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/chip-targets",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Per-chip station snapshot", body = crate::board::nano3s_chip_station::ChipTargetsResponse),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support per-chip targets"),
+    ),
+)]
+async fn get_board_chip_targets(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<crate::board::nano3s_chip_station::ChipTargetsResponse>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        Ok(Json(crate::board::nano3s::get_chip_targets_snapshot()))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Live-apply absolute per-chip target frequencies (MHz). Does not persist.
+#[utoipa::path(
+    patch,
+    path = "/boards/{name}/chip-targets",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    request_body = crate::board::nano3s_chip_station::ChipTargetsRequest,
+    responses(
+        (status = OK, description = "Targets applied live"),
+        (status = BAD_REQUEST, description = "Wrong count, or a target/offset outside the allowed range"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support per-chip targets"),
+    ),
+)]
+async fn patch_board_chip_targets(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+    Json(req): Json<crate::board::nano3s_chip_station::ChipTargetsRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
+    if !board_known(&state, &name) {
+        return Err((StatusCode::NOT_FOUND, "board not found".into()));
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        use crate::board::nano3s::{CHIP_COUNT, CHIP_OFFSET_RANGE_MHZ, live_tmax_c};
+        use crate::board::nano3s_chip_station::{
+            MANUAL_MAX_MHZ, MANUAL_MIN_MHZ, TEMP_LIMIT_C, offsets_from_abs,
+        };
+        if req.targets_mhz.len() != CHIP_COUNT {
+            return Err(bad("targets_mhz needs 12 entries"));
+        }
+        let mut abs = [0u32; CHIP_COUNT];
+        abs.copy_from_slice(&req.targets_mhz);
+        if abs
+            .iter()
+            .any(|&m| !(MANUAL_MIN_MHZ..=MANUAL_MAX_MHZ).contains(&m))
+        {
+            return Err(bad("a target frequency is outside 174–520 MHz"));
+        }
+        if live_tmax_c().is_some_and(|t| t >= TEMP_LIMIT_C) {
+            return Err(bad(
+                "refusing to apply a new setpoint at or above the 90 C limit",
+            ));
+        }
+        let snap = crate::board::nano3s::get_chip_targets_snapshot();
+        let base = if snap.base_mhz > 0 {
+            snap.base_mhz
+        } else {
+            abs[0]
+        };
+        let offsets = offsets_from_abs(base, abs);
+        if offsets.iter().any(|o| !CHIP_OFFSET_RANGE_MHZ.contains(o)) {
+            return Err(bad(
+                "a per-chip offset is outside the safe window (−150 to +50 MHz from the board base clock)",
+            ));
+        }
+        crate::board::nano3s::write_chip_targets_command(abs).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "control write failed".into(),
+            )
+        })?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        let _ = req;
+        Err((StatusCode::NOT_IMPLEMENTED, "not supported".into()))
+    }
+}
+
+/// Persist the currently applied per-chip clocks.
+#[utoipa::path(
+    post,
+    path = "/boards/{name}/chip-targets/save",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Applied clocks saved"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support per-chip targets"),
+    ),
+)]
+async fn post_board_chip_targets_save(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::write_chip_targets_save()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Restore the last saved per-chip clocks and apply them live.
+#[utoipa::path(
+    post,
+    path = "/boards/{name}/chip-targets/revert",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Saved clocks restored"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support per-chip targets"),
+    ),
+)]
+async fn post_board_chip_targets_revert(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::write_chip_targets_revert()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
         Err(StatusCode::NOT_IMPLEMENTED)
     }
 }

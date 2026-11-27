@@ -447,6 +447,81 @@
     color: #aaaaaa !important;
     background: #000000 !important;
   }
+  .station-board {
+    background: linear-gradient(180deg, #0c1526 0%, #070b14 100%);
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--cyan);
+    box-shadow: 0 -1px 18px rgba(0,240,255,.12);
+    padding: 0 0 12px;
+    margin-top: 8px;
+  }
+  .station-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+  .station-title { display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .station-title h2 {
+    font-family:'Orbitron',sans-serif; font-weight:700; font-size:14px; letter-spacing:.16em;
+    margin:0; color:#fff; text-shadow:0 0 8px var(--cyan); text-transform:uppercase;
+  }
+  .station-title .meta { font-size:11px; color:var(--dim); letter-spacing:.12em; text-transform:uppercase; }
+  .pills { display:flex; flex-wrap:wrap; gap:6px; }
+  .stat-pill {
+    display:inline-flex; align-items:baseline; gap:7px;
+    background:#0a1120; border:1px solid var(--line); border-radius:999px;
+    padding:5px 10px; font-size:11px; color:var(--dim); letter-spacing:.06em;
+  }
+  .stat-pill .k { text-transform:uppercase; letter-spacing:.08em; font-size:9px; }
+  .stat-pill .v { font-family:'Orbitron',sans-serif; font-weight:700; font-size:11px; color:var(--cyan); }
+  .stat-pill.warn .v { color:var(--amber); }
+  .stat-pill.bad .v { color:var(--red); }
+  .stat-pill.ok .v { color:var(--green); }
+  .chip-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; padding:12px 12px 4px; }
+  @media (max-width:1100px){ .chip-grid { grid-template-columns:repeat(2,1fr); } }
+  @media (max-width:720px){ .chip-grid { grid-template-columns:1fr; } }
+  .chip-wrap { display:flex; gap:8px; min-width:0; }
+  .stage {
+    flex:0 0 72px; background:#080c16; border:1px solid var(--line); padding:8px 7px;
+    display:flex; flex-direction:column; justify-content:center; gap:4px;
+  }
+  .stage .sl { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); line-height:1.3; }
+  .stage .sv { font-family:'Orbitron',sans-serif; font-weight:700; font-size:11px; color:var(--ink); }
+  .stage .sm { font-size:10px; color:var(--cyan); }
+  .chip { flex:1 1 auto; min-width:0; background:#080d18; border:1px solid var(--line); padding:8px; }
+  .chip.unsaved { border-color:rgba(255,176,0,.55); box-shadow:0 0 12px rgba(255,176,0,.12); }
+  .chip.sick { border-color:rgba(255,56,96,.5); }
+  .chip-top { display:flex; align-items:flex-start; justify-content:space-between; gap:6px; margin-bottom:7px; }
+  .chip-id .num { font-family:'Orbitron',sans-serif; font-weight:700; font-size:13px; color:#fff; letter-spacing:.08em; }
+  .chip-id .addr { color:var(--dim); font-size:11px; margin-left:4px; }
+  .badge { display:inline-block; font-size:9px; letter-spacing:.12em; text-transform:uppercase; border-radius:3px; padding:2px 6px; margin-left:6px; }
+  .badge.saved { color:var(--green); border:1px solid rgba(27,255,156,.4); }
+  .badge.live { color:var(--amber); border:1px solid rgba(255,176,0,.5); background:rgba(255,176,0,.08); }
+  .active-f { text-align:right; font-size:10px; color:var(--dim); letter-spacing:.08em; text-transform:uppercase; line-height:1.3; }
+  .active-f b { display:block; font-family:'Orbitron',sans-serif; font-size:13px; color:var(--cyan); }
+  .tiles { display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px; }
+  .tile { background:#05070e; border:1px solid var(--line); padding:5px 6px; border-top:2px solid var(--cyan); min-width:0; }
+  .tile .tl { font-size:8px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tile .tv { font-family:'Orbitron',sans-serif; font-weight:700; font-size:12px; color:var(--cyan); line-height:1.15; white-space:nowrap; }
+  .tile .ts { font-size:9px; color:var(--dim); margin-top:2px; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tile.ok { border-top-color:var(--green); }
+  .tile.ok .tv { color:var(--green); }
+  .tile.warn { border-top-color:var(--amber); background:rgba(255,176,0,.06); }
+  .tile.warn .tv { color:var(--amber); }
+  .tile.bad { border-top-color:var(--red); background:rgba(255,56,96,.08); }
+  .tile.bad .tv { color:var(--red); }
+  .tgt { display:flex; align-items:center; gap:4px; margin-top:7px; }
+  .tgt .tlbl { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); }
+  .step {
+    background:#0a1120; border:1px solid var(--line); color:var(--cyan); cursor:pointer;
+    font-family:'Share Tech Mono',monospace; font-size:11px; padding:4px 6px; border-radius:3px; min-width:32px;
+  }
+  .tgt input {
+    width:58px; background:#05070e; border:1px solid var(--line); color:var(--ink);
+    font-family:'Share Tech Mono',monospace; font-size:13px; padding:4px 5px; border-radius:3px; text-align:right;
+  }
+  .chip.unsaved .tgt input { border-color:rgba(255,176,0,.55); color:var(--amber); }
+  .unit { font-size:9px; color:var(--dim); }
+  .footer-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px 14px 4px; }
+  .unsaved-note { font-size:11px; color:var(--amber); letter-spacing:.06em; }
+  .acts { display:flex; gap:8px; margin-left:auto; }
+  .btn.warn { border-color:var(--amber); color:var(--amber); }
 </style>
 <script src="/auth.js"></script>
 </head>
@@ -530,6 +605,30 @@
     <div class="msg" id="fanThermMsg"></div>
     <p class="hint" style="margin-top:14px">A true emergency (chip temp still reaching the active mode's real safety limit despite the thermostat) always forces 100% fan, bypassing this target.</p>
   </div>
+
+  <div class="sec">Per-chip tuning station<span class="sec-sub">live output, 90 °C limit · Apply is live, Save writes, Revert restores · same API a future auto-tuner will drive</span></div>
+  <div class="station-board" id="station">
+    <div class="station-head">
+      <div class="station-title">
+        <h2>nano3s-0</h2>
+        <div class="meta" id="stMeta">A3197S · 12 chips · 4 PLL domains · series stack</div>
+      </div>
+      <div class="pills" id="stPills">
+        <span class="stat-pill"><span class="k">Status</span><span class="v">waiting for data…</span></span>
+      </div>
+    </div>
+    <div class="chip-grid" id="stChips"></div>
+    <div class="footer-bar">
+      <div class="unsaved-note" id="stNote"></div>
+      <div class="acts">
+        <button class="btn" type="button" id="stRevert">Revert</button>
+        <button class="btn warn" type="button" id="stSave">Save</button>
+        <button class="btn pri" type="button" id="stApply">Apply</button>
+      </div>
+    </div>
+    <div class="msg" id="stMsg" style="padding:0 14px 8px"></div>
+  </div>
+
 </div>
 
 <script>
@@ -672,6 +771,186 @@ loadConn();
 loadPsu();
 loadAutotune();
 setInterval(() => { loadConn(); loadPsu(); loadAutotune(); }, 5000);
+
+const TEMP_LIMIT = 90;
+const ST_POLL_MS = 3000;
+let ST_LAST = null;
+let ST_LOCAL = {}; // chip index -> pending target MHz
+let ST_FOCUS_ID = null;
+
+function stCls(kind, v) {
+  if (kind === 'eff') return v >= 90 ? 'ok' : v >= 70 ? 'warn' : 'bad';
+  if (kind === 'hw')  return v < 5 ? 'ok' : v < 15 ? 'warn' : 'bad';
+  if (kind === 'tmp') return v >= 20 ? 'ok' : v >= 10 ? 'warn' : 'bad';
+  if (kind === 'nr')  return v >= 95 ? 'ok' : v >= 80 ? 'warn' : 'bad';
+  return '';
+}
+function stFmt(n) { return Number(n).toLocaleString('en-US'); }
+function stThs(ghs) { return (Number(ghs) / 1000).toFixed(3); }
+
+function stTargetOf(c) {
+  if (ST_LOCAL[c.index] != null) return ST_LOCAL[c.index];
+  return c.applied_mhz || c.target_mhz || c.active_mhz || 0;
+}
+
+function renderStation(d) {
+  ST_LAST = d;
+  const chips = d.chips || [];
+  const eff = chips.reduce((s,c)=>s+(c.eff_ghs||0),0);
+  const theo = chips.reduce((s,c)=>s+(c.theo_ghs||0),0);
+  const tmax = (d.temp_max_c != null && d.temp_max_c > 0) ? d.temp_max_c : chips.reduce((m,c)=>Math.max(m, c.temp_c||0), 0);
+  const tavg = (d.temp_avg_c != null && d.temp_avg_c > 0) ? d.temp_avg_c : (chips.length ? chips.reduce((s,c)=>s+(c.temp_c||0),0)/chips.length : 0);
+  const hw = (d.hw_count != null) ? d.hw_count : chips.reduce((s,c)=>s+(c.hw_count||0),0);
+  const nonces = (d.nonces != null) ? d.nonces : chips.reduce((s,c)=>s+(c.nonce_data||0),0);
+  const hwRate = (d.hw_rate_pct != null) ? d.hw_rate_pct : (chips.length ? (chips.reduce((s,c)=>s+(c.hw_rate_pct||0),0)/chips.length) : 0);
+  const pll = (d.pll_freq_commanded || []).filter(f=>f).map((f,i)=>'PLL'+i+' '+f+' MHz').join(' · ');
+  const railMv = d.voltage_mv_commanded || 0;
+  $('stMeta').textContent = 'A3197S · ' + chips.length + ' chips · 4 PLL domains · series stack'
+    + (d.base_mhz ? ' · base ' + d.base_mhz + ' MHz' : '')
+    + (railMv ? ' · rail ' + (railMv/1000).toFixed(3) + ' V (' + railMv + ' mV)' : '');
+  const pill = (k,v,cls) => '<span class="stat-pill '+(cls||'')+'"><span class="k">'+k+'</span><span class="v">'+v+'</span></span>';
+  const railLbl = railMv ? ((railMv/1000).toFixed(3)+' V · '+railMv+' mV') : '—';
+  const pw = (d.power_w != null && d.power_w > 0) ? (d.power_w.toFixed(1)+' W') : '—';
+  const jth = (d.efficiency_jth != null && d.efficiency_jth > 0) ? (d.efficiency_jth.toFixed(1)+' J/TH') : '—';
+  $('stPills').innerHTML = [
+    pill('Chip temp', tmax.toFixed(1)+' °C', tmax>=80?'bad':tmax>=70?'warn':''),
+    pill('Avg chip temp', (tavg||0).toFixed(1)+' °C'),
+    pill('Effective', stThs(eff)+' TH/s', theo>0 && eff/theo>=0.9 ? 'ok' : ''),
+    pill('Theo', stThs(theo)+' TH/s'),
+    pill('Board voltage', railLbl),
+    pill('Power', pw),
+    pill('Efficiency', jth),
+    pill('HW errors', stFmt(hw)+' · '+hwRate.toFixed(1)+'%', hwRate>=15?'bad':hwRate>=5?'warn':'ok'),
+    pill('Nonces', stFmt(nonces)),
+    pill('Temp limit', TEMP_LIMIT+' °C'),
+    pll ? pill('PLL', pll) : ''
+  ].join('');
+
+  $('stChips').innerHTML = chips.map(c => {
+      const theoC = c.theo_ghs || 0;
+      const effC = c.eff_ghs || 0;
+      const pct = theoC>0 ? (effC/theoC)*100 : 0;
+      const loss = 100-pct;
+      const head = c.temp_headroom_c != null ? c.temp_headroom_c : (TEMP_LIMIT - c.temp_c);
+      const used = TEMP_LIMIT>0 ? (c.temp_c/TEMP_LIMIT)*100 : 0;
+      const tgt = stTargetOf(c);
+      const localDirty = ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz;
+      const unsaved = localDirty || !!c.dirty;
+      const sick = pct < 70 || (c.hw_rate_pct||0) >= 15;
+      const badge = unsaved ? '<span class="badge live">Live (Unsaved)</span>' : '<span class="badge saved">Saved</span>';
+      const nr = c.nonce_ratio_pct;
+      return '<div class="chip-wrap"><div class="stage">'
+        + '<div class="sl">Series stage</div><div class="sv">#'+(c.series_stage|| (c.index+1))+'</div>'
+        + '<div class="sm">~'+Math.round(c.volt_mv||0)+' mV</div><div class="sl">PLL 0–3</div></div>'
+        + '<div class="chip'+(unsaved?' unsaved':'')+(sick?' sick':'')+'">'
+        + '<div class="chip-top"><div class="chip-id"><span class="num">#'+c.index+'</span><span class="addr">'+(c.addr||('0x'+c.index.toString(16).toUpperCase().padStart(2,'0')))+'</span>'+badge+'</div>'
+        + '<div class="active-f">Active freq<b>'+(c.active_mhz||0)+' MHz</b></div></div>'
+        + '<div class="tiles">'
+        + '<div class="tile"><div class="tl">Expected TH/s</div><div class="tv">'+stThs(theoC)+'</div><div class="ts">'+stThs(effC)+' eff / '+stThs(theoC)+' theo</div></div>'
+        + '<div class="tile '+stCls('eff',pct)+'"><div class="tl">Effective TH/s</div><div class="tv">'+stThs(effC)+'</div><div class="ts">'+pct.toFixed(0)+'% eff · '+(loss>=0?'−':'+')+Math.abs(loss).toFixed(0)+'% loss</div></div>'
+        + '<div class="tile '+stCls('tmp',head)+'"><div class="tl">Temp</div><div class="tv">'+(c.temp_c||0).toFixed(1)+'&nbsp;°C</div><div class="ts">+'+head.toFixed(0)+'&nbsp;°C headroom · '+used.toFixed(0)+'%</div></div>'
+        + '<div class="tile '+stCls('hw',c.hw_1m_rate_pct||0)+'"><div class="tl">1m HW</div><div class="tv">+'+(c.hw_1m_count||0)+'</div><div class="ts">'+(c.hw_1m_rate_pct||0).toFixed(1)+'%</div></div>'
+        + '<div class="tile '+stCls('hw',c.hw_rate_pct||0)+'"><div class="tl">HW Errors</div><div class="tv">'+stFmt(c.hw_count||0)+'</div><div class="ts">HW rate '+(c.hw_rate_pct||0).toFixed(1)+'%</div></div>'
+        + '<div class="tile '+stCls('nr',nr||0)+'"><div class="tl">Valid Nonces</div><div class="tv">'+stFmt(c.nonce_data||0)+'</div><div class="ts">nonce ratio '+(nr!=null?nr.toFixed(1)+'%':'—')+'</div></div>'
+        + '</div>'
+        + '<div class="tgt"><span class="tlbl">Target Freq</span>'
+        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-25">−25</button>'
+        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-5">−5</button>'
+        + '<input type="number" id="stTgt'+c.index+'" min="174" max="520" step="1" value="'+tgt+'">'
+        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="5">+5</button>'
+        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="25">+25</button>'
+        + '<span class="unit">MHz</span></div></div></div>';
+    }).join('');
+    $('stChips').querySelectorAll('.step').forEach(b => b.addEventListener('click', () => {
+      const i = +b.dataset.chip, dlt = +b.dataset.delta;
+      const inp = $('stTgt'+i);
+      const cur = parseInt(inp.value,10) || 0;
+      const next = Math.max(174, Math.min(520, cur + dlt));
+      inp.value = next;
+      ST_LOCAL[i] = next;
+      renderStation(ST_LAST);
+    }));
+    $('stChips').querySelectorAll('input[id^="stTgt"]').forEach(inp => {
+      inp.addEventListener('focus', () => { ST_FOCUS_ID = inp.id; });
+      inp.addEventListener('blur', () => { ST_FOCUS_ID = null; });
+      inp.addEventListener('input', () => {
+        const i = +inp.id.replace('stTgt','');
+        const v = parseInt(inp.value,10);
+        if (Number.isFinite(v)) ST_LOCAL[i] = v;
+      });
+    });
+    if (ST_FOCUS_ID) {
+      const el = $(ST_FOCUS_ID);
+      if (el) { el.focus(); el.selectionStart = el.selectionEnd = el.value.length; }
+    }
+  const dirtyN = chips.filter(c => (ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz) || c.dirty).length;
+  $('stNote').textContent = dirtyN ? (dirtyN + ' chip'+(dirtyN>1?'s':'')+' unsaved — Apply is live, Save writes, Revert restores the last saved targets') : '';
+}
+
+async function loadStation() {
+  try {
+    const r = await fetch('/api/v0/boards/nano3s-0/chip-targets');
+    if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
+    const d = await r.json();
+    renderStation(d);
+    if ($('connDot')) { $('connDot').className = 'dot ok'; $('connText').textContent = 'live'; }
+  } catch (e) {
+    if ($('stMsg') && !ST_LAST) { $('stMsg').textContent = 'waiting for chip data: ' + e; $('stMsg').className = 'msg err'; }
+  }
+}
+
+function stCollectedTargets() {
+  if (!ST_LAST || !ST_LAST.chips) return null;
+  return ST_LAST.chips.map(c => stTargetOf(c));
+}
+
+async function stPost(url, body) {
+  const r = await fetch(url, {
+    method: body ? 'PATCH' : 'POST',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
+}
+
+async function stApply() {
+  const targets = stCollectedTargets();
+  if (!targets) return;
+  $('stMsg').textContent = 'applying…'; $('stMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/chip-targets', { targets_mhz: targets });
+    ST_LOCAL = {};
+    $('stMsg').textContent = 'applied live ✓ (not saved yet)'; $('stMsg').className = 'msg ok';
+    setTimeout(loadStation, 400);
+  } catch (e) { $('stMsg').textContent = 'apply failed: ' + e; $('stMsg').className = 'msg err'; }
+}
+async function stSave() {
+  $('stMsg').textContent = 'saving…'; $('stMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/chip-targets/save');
+    ST_LOCAL = {};
+    $('stMsg').textContent = 'saved ✓'; $('stMsg').className = 'msg ok';
+    setTimeout(loadStation, 400);
+  } catch (e) { $('stMsg').textContent = 'save failed: ' + e; $('stMsg').className = 'msg err'; }
+}
+async function stRevert() {
+  ST_LOCAL = {};
+  $('stMsg').textContent = 'reverting…'; $('stMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/chip-targets/revert');
+    $('stMsg').textContent = 'reverted to saved ✓'; $('stMsg').className = 'msg ok';
+    setTimeout(loadStation, 400);
+  } catch (e) { $('stMsg').textContent = 'revert failed: ' + e; $('stMsg').className = 'msg err'; }
+}
+
+if ($('stApply')) {
+  $('stApply').addEventListener('click', stApply);
+  $('stSave').addEventListener('click', stSave);
+  $('stRevert').addEventListener('click', stRevert);
+  loadStation();
+  setInterval(loadStation, ST_POLL_MS);
+}
+
 </script>
 </body>
 </html>

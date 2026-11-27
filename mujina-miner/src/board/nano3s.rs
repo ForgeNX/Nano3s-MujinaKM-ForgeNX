@@ -131,6 +131,20 @@ pub(crate) struct Nano3sChipDetail {
     pub nonce_data: u32,
     pub ghsspd: f32,
     pub spd_dh: f32,
+    #[serde(default)]
+    pub theo_ghs: f32,
+    #[serde(default)]
+    pub hw_count: u64,
+    #[serde(default)]
+    pub hw_1m_rate_pct: f32,
+    #[serde(default)]
+    pub hw_1m_count: u64,
+    #[serde(default)]
+    pub saved_mhz: u32,
+    #[serde(default)]
+    pub applied_mhz: u32,
+    #[serde(default)]
+    pub dirty: bool,
 }
 
 /// Full chain + per-chip detail snapshot -- everything the dashboard's
@@ -1887,6 +1901,65 @@ pub(crate) fn write_chip_offset_command(offset_mhz: [i16; CHIP_COUNT]) -> std::i
     queue_control(&format!("chip_offset:{}", join_chip_offsets(&offset_mhz)))
 }
 
+/// Live-apply absolute per-chip target clocks (MHz). Does not persist.
+pub(crate) fn write_chip_targets_command(targets_mhz: [u32; CHIP_COUNT]) -> std::io::Result<()> {
+    let body = targets_mhz
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    queue_control(&format!("chip_targets:{body}"))
+}
+
+/// Persist the currently applied per-chip clocks to tuning.conf.
+pub(crate) fn write_chip_targets_save() -> std::io::Result<()> {
+    queue_control("chip_targets_save")
+}
+
+/// Restore the last saved per-chip clocks and apply them live.
+pub(crate) fn write_chip_targets_revert() -> std::io::Result<()> {
+    queue_control("chip_targets_revert")
+}
+
+fn parse_chip_targets(s: &str) -> Option<[u32; CHIP_COUNT]> {
+    let v: Vec<u32> = s
+        .split(',')
+        .map(|p| p.trim().parse().ok())
+        .collect::<Option<Vec<_>>>()?;
+    v.try_into().ok()
+}
+
+static CHIP_TARGETS_SNAP: std::sync::Mutex<
+    Option<crate::board::nano3s_chip_station::ChipTargetsResponse>,
+> = std::sync::Mutex::new(None);
+
+pub(crate) fn get_chip_targets_snapshot() -> crate::board::nano3s_chip_station::ChipTargetsResponse {
+    CHIP_TARGETS_SNAP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or(crate::board::nano3s_chip_station::ChipTargetsResponse {
+            temp_limit_c: crate::board::nano3s_chip_station::TEMP_LIMIT_C,
+            base_mhz: 0,
+            pll_freq_commanded: [0; 4],
+            voltage_mv_commanded: 0,
+            dirty: false,
+            power_w: None,
+            efficiency_jth: None,
+            temp_avg_c: 0.0,
+            temp_max_c: 0.0,
+            hw_rate_pct: 0.0,
+            hw_count: 0,
+            nonces: 0,
+            chips: Vec::new(),
+        })
+}
+
+/// Latest chain max temp, for refusing a clock raise at the 90 C limit.
+pub(crate) fn live_tmax_c() -> Option<f64> {
+    get_detail_snapshot().and_then(|d| (d.temp_max > 0.0).then_some(d.temp_max as f64))
+}
+
 fn persist_autotune_level(level: f64) {
     update_tuning_conf(|cfg| cfg.autotune_level = Some(level));
 }
@@ -3521,6 +3594,12 @@ fn run_worker(
     let mut last_tuner_ceiling_w: f64 = canaan::FACTORY_CAP_W;
     let mut fit_backed_off = false;
     let mut fit_last_goal_w: Option<f64> = None;
+    let mut fit_power_hist: std::collections::VecDeque<f64> = std::collections::VecDeque::new();
+    let mut hw_windows: [crate::board::nano3s_chip_station::HwWindow; CHIP_COUNT] = Default::default();
+    let mut chip_targets = crate::board::nano3s_chip_station::ChipTargetState::from_base_and_offsets(
+        last_applied_pll_freq[0],
+        chip_offset_mhz,
+    );
 
     loop {
         rail_poll();
@@ -3564,6 +3643,46 @@ fn run_worker(
                 manual_pause = false;
                 eprintln!("[nano3s] manual RESUME via {MUJINA_CONTROL_FILE} (reapplied pll_freq={last_applied_pll_freq:?} voltage_mv={last_applied_voltage_mv:?})");
             }
+            Some(s) if s.starts_with("chip_targets:") => {
+                match parse_chip_targets(&s["chip_targets:".len()..]) {
+                    Some(abs) => {
+                        if last_applied_pll_freq[0] != chip_targets.base_mhz {
+                            chip_targets.set_base(last_applied_pll_freq[0]);
+                        }
+                        let offsets = crate::board::nano3s_chip_station::offsets_from_abs(
+                            chip_targets.base_mhz,
+                            abs,
+                        );
+                        if offsets.iter().any(|o| !CHIP_OFFSET_RANGE_MHZ.contains(o)) {
+                            eprintln!(
+                                "[nano3s] chip_targets rejected: offset out of range {offsets:?}"
+                            );
+                        } else {
+                            send_chip_offsets(offsets, &mut chip_offset_mhz, "chip-targets live");
+                            if chip_offset_mhz == offsets {
+                                chip_targets.apply_targets(abs);
+                                eprintln!("[nano3s] chip targets applied live {abs:?} (not saved)");
+                            }
+                        }
+                    }
+                    None => eprintln!("[nano3s] malformed chip_targets directive: {s}"),
+                }
+            }
+            Some("chip_targets_save") => {
+                persist_chip_offsets(chip_offset_mhz);
+                persisted_chip_offsets = chip_offset_mhz;
+                chip_targets.save();
+                eprintln!("[nano3s] chip targets saved {0:?}", chip_targets.saved_mhz);
+            }
+            Some("chip_targets_revert") => {
+                if last_applied_pll_freq[0] != chip_targets.base_mhz {
+                    chip_targets.set_base(last_applied_pll_freq[0]);
+                }
+                let abs = chip_targets.revert();
+                let offsets = chip_targets.applied_offsets();
+                send_chip_offsets(offsets, &mut chip_offset_mhz, "chip-targets revert");
+                eprintln!("[nano3s] chip targets reverted to saved {abs:?}");
+            }
             Some(s) if s.starts_with("chip_offset:") => match parse_chip_offsets(&s["chip_offset:".len()..]) {
                 // All-zero only goes out if non-zero offsets went out before
                 // (older rtos_core builds abort on this message).
@@ -3575,6 +3694,10 @@ fn run_worker(
                         chip_offset_mhz = o;
                         persisted_chip_offsets = o;
                         eprintln!("[nano3s] chip offsets {o:?} (via dashboard/API)");
+                        chip_targets = crate::board::nano3s_chip_station::ChipTargetState::from_base_and_offsets(
+                            last_applied_pll_freq[0],
+                            o,
+                        );
                         if chip_tuner.take().is_some() {
                             persist_chip_tune(false);
                             persisted_tuning.chip_tune = false;
@@ -3750,6 +3873,10 @@ fn run_worker(
                             &mut persisted_tuning,
                             "auto-tune disabled",
                         );
+                        chip_targets = crate::board::nano3s_chip_station::ChipTargetState::from_base_and_offsets(
+                            last_applied_pll_freq[0],
+                            [0; CHIP_COUNT],
+                        );
                         persist_auto_tune_profile(None);
                         auto_tuner.publish(None);
                         eprintln!("[nano3s] auto-tune: disabled via dashboard/API");
@@ -3774,6 +3901,10 @@ fn run_worker(
                     &mut persisted_tuning,
                     "manual tune command",
                 );
+                chip_targets = crate::board::nano3s_chip_station::ChipTargetState::from_base_and_offsets(
+                    last_applied_pll_freq[0],
+                    chip_offset_mhz,
+                );
                 // See write_tuning_command()'s doc comment for the exact
                 // "always 7 fields" wire format this expects.
                 let fields: Vec<&str> = s["tune:".len()..].split(',').collect();
@@ -3797,6 +3928,10 @@ fn run_worker(
                             &mut persisted_chip_offsets,
                             &mut persisted_tuning,
                             "Canaan row selected",
+                        );
+                        chip_targets = crate::board::nano3s_chip_station::ChipTargetState::from_base_and_offsets(
+                            last_applied_pll_freq[0],
+                            [0; CHIP_COUNT],
                         );
                     }
                     let cur_rail = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
@@ -4185,6 +4320,12 @@ fn run_worker(
             next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
             if rail_idle() && pending_mode.is_none() {
                 let (_, _, fit_power_w) = read_power_estimate();
+                if fit_power_w > 0.0 {
+                    fit_power_hist.push_back(fit_power_w);
+                    while fit_power_hist.len() > canaan::FIT_POWER_SAMPLES {
+                        fit_power_hist.pop_front();
+                    }
+                }
                 let cap_w = last_tuner_ceiling_w
                     .min(last_effective_safety_w - auto_tune::AUTO_TUNE_POWER_MARGIN_W as f64);
                 let goal_w = target_w.min(cap_w);
@@ -4192,9 +4333,11 @@ fn run_worker(
                     fit_last_goal_w = Some(goal_w);
                     fit_backed_off = false;
                 }
+                let window: Vec<f64> = fit_power_hist.iter().copied().collect();
+                let decision_w = canaan::fit_decision_power(fit_power_w, &window, cap_w, target_w);
                 let cur_mv = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
                 if let Some(mv) = canaan::fit_pout_step_capped(
-                    fit_power_w,
+                    decision_w,
                     target_w,
                     cap_w,
                     &mut fit_backed_off,
@@ -4202,7 +4345,7 @@ fn run_worker(
                     canaan::FIT_MIN_MV,
                     canaan::FIT_MAX_MV,
                 ) {
-                    eprintln!("[nano3s] fit-pout: power={fit_power_w:.1}W target={goal_w:.1}W rail {cur_mv} -> {mv} mV");
+                    eprintln!("[nano3s] fit-pout: power={fit_power_w:.1}W mean={decision_w:.1}W target={goal_w:.1}W rail {cur_mv} -> {mv} mV");
                     rail_request(mv);
                     last_applied_voltage_mv = Some(mv);
                     persist_tuning_set(None, Some(mv as u32), None, None);
@@ -4876,10 +5019,22 @@ fn run_worker(
             // dashboard's Info page (GET /nano3s-detail).
             let (shares_accepted, shares_rejected) =
                 crate::job_source::stratum_v1::share_accept_reject_counts();
+            if last_applied_pll_freq[0] != chip_targets.base_mhz {
+                chip_targets.set_base(last_applied_pll_freq[0]);
+            }
+            let now = std::time::Instant::now();
             let chips: Vec<Nano3sChipDetail> = (0..st.chip_count as usize)
                 .filter(|&i| i < NANO3S_STATUS_MAX_CHIPS)
                 .map(|i| {
                     let c = &st.chips[i];
+                    hw_windows[i].push(crate::board::nano3s_chip_station::ChipSample {
+                        at: now,
+                        fail_rate_pct: c.spd_dh,
+                        nonce_data: c.nonce_data,
+                        nonce_timeout: c.nonce_timeout,
+                        ghsspd: c.ghsspd,
+                    });
+                    let theo = crate::board::nano3s_chip_station::theo_ghs(c.pll_cnt, c.pll_freq);
                     Nano3sChipDetail {
                         chip: i as u8,
                         temp_c: c.temp_c,
@@ -4891,16 +5046,39 @@ fn run_worker(
                         nonce_data: c.nonce_data,
                         ghsspd: c.ghsspd,
                         spd_dh: c.spd_dh,
+                        theo_ghs: theo,
+                        hw_count: hw_windows[i].hw_count(),
+                        hw_1m_rate_pct: hw_windows[i].hw_1m_rate_pct(),
+                        hw_1m_count: hw_windows[i].hw_1m_count(),
+                        saved_mhz: chip_targets.saved_mhz[i],
+                        applied_mhz: chip_targets.applied_mhz[i],
+                        dirty: chip_targets.saved_mhz[i] != chip_targets.applied_mhz[i],
                     }
                 })
                 .collect();
+            // If the chain totals arrived as 0 but per-chip SmartSpeed is
+            // populated, fill them from the chips (seen on /nano3s-detail).
+            let chip_ghs: f32 = chips.iter().map(|c| c.ghsspd).sum();
+            let detail_ghsspd = if st.ghsspd == 0 && chip_ghs > 0.0 {
+                chip_ghs.round() as u32
+            } else {
+                st.ghsspd
+            };
+            let detail_spd_dh = if st.spd_dh == 0.0
+                && !chips.is_empty()
+                && chips.iter().any(|c| c.spd_dh > 0.0)
+            {
+                chips.iter().map(|c| c.spd_dh).sum::<f32>() / chips.len() as f32
+            } else {
+                st.spd_dh
+            };
             let detail = Nano3sDetail {
                 ipc_connected: ipc_ok,
                 paused: st.paused != 0,
                 asics_total: st.asics_total,
                 ghsmm: st.ghsmm,
-                ghsspd: st.ghsspd,
-                spd_dh: st.spd_dh,
+                ghsspd: detail_ghsspd,
+                spd_dh: detail_spd_dh,
                 temp_avg: st.temp_avg,
                 temp_max: st.temp_max,
                 pll_freq_commanded: st.pll_freq,
@@ -4923,7 +5101,81 @@ fn run_worker(
                 best_share_diff: *BEST_SHARE_DIFF.lock().unwrap_or_else(|e| e.into_inner()),
             };
             if let Ok(mut d) = NANO3S_DETAIL.lock() {
-                *d = Some(detail);
+                *d = Some(detail.clone());
+            }
+            {
+                use crate::board::nano3s_chip_station::{
+                    ChipTargetRow, ChipTargetsResponse, nonce_ratio_pct, temp_headroom_c,
+                };
+                let rows: Vec<ChipTargetRow> = detail
+                    .chips
+                    .iter()
+                    .map(|c| {
+                        let theo = c.theo_ghs;
+                        let eff_pct = (theo > 0.0).then_some((c.ghsspd / theo) * 100.0);
+                        ChipTargetRow {
+                            index: c.chip,
+                            addr: format!("0x{:02X}", c.chip),
+                            series_stage: c.chip + 1,
+                            volt_mv: c.volt_mv,
+                            temp_c: c.temp_c,
+                            temp_headroom_c: temp_headroom_c(c.temp_c),
+                            pll_cnt: c.pll_cnt,
+                            pll_freq: c.pll_freq,
+                            theo_ghs: theo,
+                            eff_ghs: c.ghsspd,
+                            eff_pct,
+                            nonce_data: c.nonce_data,
+                            nonce_timeout: c.nonce_timeout,
+                            nonce_heartbeat: c.nonce_heartbeat,
+                            nonce_ratio_pct: nonce_ratio_pct(c.nonce_data, c.nonce_timeout),
+                            hw_rate_pct: c.spd_dh,
+                            hw_count: c.hw_count,
+                            hw_1m_rate_pct: c.hw_1m_rate_pct,
+                            hw_1m_count: c.hw_1m_count,
+                            active_mhz: if c.pll_freq[0] > 0 {
+                                c.pll_freq[0] as u32
+                            } else {
+                                c.applied_mhz
+                            },
+                            target_mhz: c.applied_mhz,
+                            saved_mhz: c.saved_mhz,
+                            applied_mhz: c.applied_mhz,
+                            dirty: c.dirty,
+                        }
+                    })
+                    .collect();
+                let eff_ghs: f32 = rows.iter().map(|c| c.eff_ghs).sum();
+                let hw_count = rows.iter().map(|c| c.hw_count).sum();
+                let nonces = rows.iter().map(|c| c.nonce_data).sum();
+                let hw_rate = if rows.is_empty() {
+                    0.0
+                } else {
+                    rows.iter().map(|c| c.hw_rate_pct).sum::<f32>() / rows.len() as f32
+                };
+                let efficiency_jth = if eff_ghs > 0.0 && last_power_w > 0.0 {
+                    Some(last_power_w / (eff_ghs as f64 / 1000.0))
+                } else {
+                    None
+                };
+                let snap = ChipTargetsResponse {
+                    temp_limit_c: crate::board::nano3s_chip_station::TEMP_LIMIT_C,
+                    base_mhz: chip_targets.base_mhz,
+                    pll_freq_commanded: last_applied_pll_freq,
+                    voltage_mv_commanded: last_applied_voltage_mv.unwrap_or(0).max(0) as u32,
+                    dirty: chip_targets.dirty(),
+                    power_w: (last_power_w > 0.0).then_some(last_power_w),
+                    efficiency_jth,
+                    temp_avg_c: st.temp_avg,
+                    temp_max_c: st.temp_max,
+                    hw_rate_pct: hw_rate,
+                    hw_count,
+                    nonces,
+                    chips: rows,
+                };
+                if let Ok(mut g) = CHIP_TARGETS_SNAP.lock() {
+                    *g = Some(snap);
+                }
             }
         }
         write_live_status(ipc_ok, current_job_id, shares_found, is_idle, &st, last_power_w, current_difficulty);

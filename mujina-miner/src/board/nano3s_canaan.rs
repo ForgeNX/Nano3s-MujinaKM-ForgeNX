@@ -83,9 +83,14 @@ pub(crate) const FACTORY_CAP_W: f64 = 130.0;
 pub(crate) const EPR_CONTRACT_W: f64 = 140.0;
 /// After FIT_POUT has stepped down once, the rail only rises again when power
 /// falls this fraction of the goal below it. One 26 mV step moves ~2.9 % of
-/// board power (P ~ V^4.4 measured on this unit), more than Canaan's 3 W band
-/// near 130 W, so without this the rail hunts one step either side of the goal.
-pub(crate) const FIT_REARM_FRACTION: f64 = 0.045;
+/// board power (P ~ V^4.4 measured on this unit). ixcanaan.2 used 4.5 %
+/// (124.15 W at the 130 W cap); a single INA226 dip to ~123.9 W re-armed
+/// and the rail hunted 3938 <-> 3964 mV. 7.5 % (120.25 W) sits more than
+/// two noisy dips below the cap, together with a 6-sample average.
+pub(crate) const FIT_REARM_FRACTION: f64 = 0.075;
+/// INA226 samples averaged for the FIT_POUT decision (except an immediate
+/// step-down when the latest reading is already over the cap).
+pub(crate) const FIT_POWER_SAMPLES: usize = 6;
 
 /// Rail limits on the DC-DC grid: the first grid point at or above VOL_MIN
 /// (3210) and VOL_MAX (3990).
@@ -166,6 +171,29 @@ pub(crate) fn fit_pout_step_capped(
         return None;
     }
     Some(next)
+}
+
+/// Mean of up to the last [`FIT_POWER_SAMPLES`] positive readings.
+pub(crate) fn fit_mean_power(window: &[f64]) -> Option<f64> {
+    let v: Vec<f64> = window.iter().copied().filter(|p| *p > 0.0).collect();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v.iter().sum::<f64>() / v.len() as f64)
+    }
+}
+
+/// Power used for a FIT_POUT decision. If the cap is what limits the goal
+/// and the latest reading is already over it, use that reading so the rail
+/// steps down immediately and never sits above 130 W. Otherwise use the
+/// window mean so a single noisy dip does not re-arm.
+pub(crate) fn fit_decision_power(latest: f64, window: &[f64], cap_w: f64, target_w: f64) -> f64 {
+    let capped = cap_w.is_finite() && target_w >= cap_w;
+    if capped && latest > cap_w {
+        latest
+    } else {
+        fit_mean_power(window).unwrap_or(latest)
+    }
 }
 
 /// Canaan's V/F line: seed voltage at `freq_mhz`, linear between rows and
@@ -351,15 +379,41 @@ mod tests {
         assert_eq!(fit_pout_step_capped(95.9, 95.0, FACTORY_CAP_W, &mut b, 3808, FIT_MIN_MV, FIT_MAX_MV), None);
         assert_eq!(fit_pout_step_capped(96.5, 95.0, FACTORY_CAP_W, &mut b, 3808, FIT_MIN_MV, FIT_MAX_MV), Some(3782));
         assert!(b);
-        // Backed off: 92.5 W no longer re-raises (rearm 4.3 W), 90 W does.
+        // Backed off: 7.5 % of 95 W is 7.1 W, so 88 W holds and 87 W re-raises.
         assert_eq!(fit_pout_step_capped(92.5, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), None);
-        assert_eq!(fit_pout_step_capped(90.0, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), Some(3808));
+        assert_eq!(fit_pout_step_capped(88.0, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), None);
+        assert_eq!(fit_pout_step_capped(87.0, 95.0, FACTORY_CAP_W, &mut b, 3782, FIT_MIN_MV, FIT_MAX_MV), Some(3808));
         // At the cap there is no +1 W band.
         let mut b = false;
         assert_eq!(fit_pout_step_capped(130.6, 133.0, 130.0, &mut b, 3964, FIT_MIN_MV, FIT_MAX_MV), Some(3938));
         // An aftermarket 140 W override leaves High's 133 W goal alone.
         let mut b = false;
         assert_eq!(fit_pout_step_capped(130.6, 133.0, 140.0, &mut b, 3964, FIT_MIN_MV, FIT_MAX_MV), Some(3990));
+    }
+
+    #[test]
+    fn fit_decision_uses_the_mean_unless_over_the_cap() {
+        // Six samples around 126 W: a 123.9 dip must not re-arm (cap 130).
+        let win = [126.0, 125.5, 129.0, 123.9, 127.0, 126.2];
+        let mean = fit_mean_power(&win).unwrap();
+        assert!((mean - 126.266).abs() < 0.02, "{mean}");
+        let d = fit_decision_power(123.9, &win, FACTORY_CAP_W, 133.0);
+        assert!((d - mean).abs() < 1e-9);
+        let mut b = true;
+        assert_eq!(
+            fit_pout_step_capped(d, 133.0, FACTORY_CAP_W, &mut b, 3938, FIT_MIN_MV, FIT_MAX_MV),
+            None,
+            "123.9 W dip under a 126 W mean must not climb"
+        );
+        // Instantaneous 130.3 W at the cap steps down even if the mean is under.
+        let win2 = [128.0, 128.5, 129.0, 128.8, 129.2, 130.3];
+        let d2 = fit_decision_power(130.3, &win2, FACTORY_CAP_W, 133.0);
+        assert!((d2 - 130.3).abs() < 1e-9);
+        let mut b = false;
+        assert_eq!(
+            fit_pout_step_capped(d2, 133.0, FACTORY_CAP_W, &mut b, 3964, FIT_MIN_MV, FIT_MAX_MV),
+            Some(3938)
+        );
     }
 
     #[test]
