@@ -1203,26 +1203,27 @@
       <label for="tunePreset">Mode</label>
       <select id="tunePreset" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
         <option value="custom">Custom</option>
-        <option value="210,230,250,270">LOW — 210-270MHz</option>
-        <option value="338,358,378,398" selected>MED — 338-398MHz</option>
-        <option value="420,440,460,480">HIGH — 420-480MHz</option>
+        <option value="174,194,214,234">LOW — 174-234MHz · 62W</option>
+        <option value="302,322,342,362" selected>MID — 302-362MHz · 95W</option>
+        <option value="396,416,436,456">HIGH — 396-456MHz · 133W</option>
       </select>
       <small style="color:var(--dim);display:block;margin-top:4px">
-        Real per-mode values from this device's own <code>/data/factory/hashrate_cali.ini</code> —
-        selecting a mode sets frequency, voltage, <em>and</em> power target together.
+        Canaan's official Nano 3S rows (<code>board_cali_nano3s.h</code>). A mode sets the clock and power target;
+        its voltage is only the starting seed: the rail then walks 26&nbsp;mV every 5&nbsp;s toward the
+        power target (Canaan FIT_POUT) and never starts below the current rail.
       </small>
     </div>
     <div class="row">
       <label for="tuneFreq">Base Frequency <small style="color:var(--dim)">MHz (domains step +20 each)</small></label>
-      <input type="number" id="tuneFreq" name="manual_base_freq_mhz" min="100" max="520" step="1" value="338" autocomplete="off">
+      <input type="number" id="tuneFreq" name="manual_base_freq_mhz" min="100" max="520" step="1" value="302" autocomplete="off">
     </div>
     <div class="row">
       <label for="tuneVolt">Core Voltage <small style="color:var(--dim)">mV</small></label>
-      <input type="number" id="tuneVolt" name="manual_core_voltage_mv" min="3300" max="3912" step="1" value="3704" autocomplete="off">
+      <input type="number" id="tuneVolt" name="manual_core_voltage_mv" min="3200" max="3990" step="1" value="3300" autocomplete="off">
     </div>
     <div class="row" id="tunePowerRow">
       <label for="tunePowerTarget">Power Target <small style="color:var(--dim)">W (power-target loop, blank = leave unchanged)</small></label>
-      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="130" step="0.1" value="95" autocomplete="off">
+      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="137" step="0.1" value="95" autocomplete="off">
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">
       <button class="btn pri wbtn" id="tuneApply">Apply Mode</button>
@@ -1989,7 +1990,7 @@ function applyBoardCaps() {
   const nano = hasCeiling();
   show('tunePresetRow', nano); show('tunePowerRow', nano); const lim = (boardInfo(name) || {}).limits || null;
   const fr = lim && lim.freq_mhz ? lim.freq_mhz : (nano ? [100, 520] : [50, 1200]);
-  const mv = lim && lim.core_mv ? lim.core_mv : (nano ? [3300, 3912] : [500, 1600]);
+  const mv = lim && lim.core_mv ? lim.core_mv : (nano ? [3200, 3990] : [500, 1600]);
   $('tuneFreq').min = fr[0]; $('tuneFreq').max = fr[1];
   $('tuneVolt').min = mv[0]; $('tuneVolt').max = mv[1];
   syncProfileOptions();
@@ -2215,7 +2216,7 @@ function renderFans(fans) {
 // Nano-style per-mode thermal limits only apply where the device declares a power ceiling.
 function tempLimitC(freqMhz) {
   if (!hasCeiling() || freqMhz == null) return null;
-  const modes = [[210, 80], [338, 85], [420, 90]];
+  const modes = [[174, 80], [302, 85], [396, 90]]; // Canaan Low/Mid/High temp targets
   let best = null, bestDist = Infinity;
   for (const [pll0, limit] of modes) {
     const dist = Math.abs(freqMhz - pll0);
@@ -2480,10 +2481,12 @@ async function tick() {
 }
 
 // ---- Tuning: manual clock / voltage ----
+// Canaan board_cali_nano3s.h rows {max_pout, temp, volt, pll_start, pll_interval}.
+// volt is FIT_POUT's seed; the firmware starts from max(seed, current rail).
 const TUNE_PRESETS = {
-  '210,230,250,270': { freq: [210, 230, 250, 270], volt: 3392, power_target: 62.0, temp_target: 80.0 },
-  '338,358,378,398': { freq: [338, 358, 378, 398], volt: 3496, power_target: 95.0, temp_target: 85.0 },
-  '420,440,460,480': { freq: [420, 440, 460, 480], volt: 3704, power_target: 130.0, temp_target: 90.0 },
+  '174,194,214,234': { freq: [174, 194, 214, 234], volt: 3200, power_target: 62.0, temp_target: 80.0 },
+  '302,322,342,362': { freq: [302, 322, 342, 362], volt: 3300, power_target: 95.0, temp_target: 85.0 },
+  '396,416,436,456': { freq: [396, 416, 436, 456], volt: 3450, power_target: 133.0, temp_target: 90.0 },
 };
 function syncTunePreset() {
   const v = $('tunePreset').value;

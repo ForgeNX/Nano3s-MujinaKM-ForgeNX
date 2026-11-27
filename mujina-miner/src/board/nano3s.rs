@@ -46,6 +46,7 @@ use tokio::sync::{mpsc, watch};
 use super::nano3s_auto_tune::{self as auto_tune, AutoTune, AutoTuneCmd, TuneChoice};
 use super::nano3s_chip_tuner::{ChipGoal, ChipMetrics, ChipPhase, ChipTuner, ChipTunerConfig};
 use super::nano3s_auto_tune::ChipTuneStatus;
+use super::nano3s_canaan::{self as canaan, RailStepper};
 use super::nano3s_tuner_core::{SearchMemory, TuneProfile, TuneSetpoint, TuneTarget};
 use super::{BackplaneConnector, BoardInfo, VirtualBoardDescriptor};
 use crate::api_client::types::{
@@ -262,7 +263,9 @@ fn join_chip_offsets(o: &[i16; CHIP_COUNT]) -> String {
 /// `max_pout(W)-temp(C)-volt(mV)-pll_start(MHz)-pll_interval(MHz)`.
 /// `pll_start`=210MHz, `pll_interval`=20MHz -> ramp target
 /// [210,230,250,270], kept under a 280MHz safety ceiling.
-const NANO3S_PLL_FREQ_TARGET: [u32; 4] = [210, 230, 250, 270];
+/// Canaan's Low row (`board_cali_nano3s.h`: pll_start 174, interval 20)
+/// replaced the 210/230/250/270 guess.
+const NANO3S_PLL_FREQ_TARGET: [u32; 4] = canaan::ROW_LOW.domains_const();
 /// Placeholder pre-STATUS hashrate estimate, used only until real STATUS
 /// telemetry (cal_ghsmm() in rtos_core/src/toast.c) arrives.
 const NANO3S_EXPECTED_HASHRATE_GHS: f64 = 100.0;
@@ -312,6 +315,11 @@ const POWER_TARGET_SAFETY_W: f64 = 137.0;
 /// read_asic_spdlog()) so each step gets a chance to settle before being
 /// judged. The condition is still evaluated on every ~15s STATUS refresh,
 /// just not acted on that often.
+///
+/// Superseded for the power-target loop by Canaan's FIT_POUT cadence
+/// (`nano3s_canaan::FIT_INTERVAL`, 5 s, band -2/+1 W, rail 3210..3990);
+/// kept for the PSU-ceiling docs below.
+#[allow(dead_code)]
 const POWER_TARGET_CHECK_INTERVAL: Duration = Duration::from_secs(150);
 
 /// How often the PSU-ceiling frequency floor-extension is allowed to
@@ -2990,6 +2998,71 @@ fn write_live_status(ipc_ok: bool, current_job_id: Option<u32>, shares_found: u3
     }
 }
 
+/// Every rail write in the worker goes through this stepper: one 26 mV grid
+/// step per `canaan::RAIL_STEP_INTERVAL`, never a jump (see that constant).
+static RAIL: Mutex<Option<RailStepper>> = Mutex::new(None);
+
+/// DC-DC VOUT readback (i2c-3 0x48 reg 0xF8), the same register the shim
+/// writes. `None` if the read fails.
+fn read_rail_mv() -> Option<i32> {
+    i2c_read_byte(3, 0x48, 0xf8).map(canaan::decode_dcdc_code)
+}
+
+fn uptime_secs() -> f64 {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()))
+        .unwrap_or(0.0)
+}
+
+/// (Re)learns the rail the stepper starts from. A fresh boot starts from
+/// rtos_core's 3496 mV bring-up write (the regulator may still hold an
+/// older value when minerd starts); a restart or a chain re-init reads the
+/// regulator back.
+fn rail_seed(read_back: bool) {
+    let mv = if read_back { read_rail_mv() } else { None }.unwrap_or(canaan::RTOS_BRINGUP_MV);
+    let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_mut() {
+        Some(r) => r.reseed(mv),
+        None => *g = Some(RailStepper::new(mv)),
+    }
+    eprintln!("[nano3s] rail: stepper seeded at {mv} mV");
+}
+
+/// Queues a rail target; returns 0 like the IPC call it replaces.
+fn rail_request(mv: i32) -> i32 {
+    let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
+    let r = g.get_or_insert_with(|| RailStepper::new(canaan::RTOS_BRINGUP_MV));
+    r.request(mv);
+    0
+}
+
+/// Value the rail is heading to (what every loop should treat as "current").
+fn rail_target() -> Option<i32> {
+    RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.target())
+}
+
+fn rail_idle() -> bool {
+    RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|r| r.is_idle())
+}
+
+/// Sends the next single-step rail write if one is due.
+fn rail_poll() {
+    let step = RAIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|r| r.poll(std::time::Instant::now()));
+    if let Some(mv) = step {
+        let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+        if rc != 0 {
+            eprintln!("[nano3s] rail: nano3s_ipc_set_voltage_raw({mv}) failed");
+        } else {
+            eprintln!("[nano3s] rail: step -> {mv} mV");
+        }
+    }
+}
+
 /// Re-applies the last commanded PLL frequency, voltage, and non-zero per-chip
 /// offsets after a chain re-enum (which resets chips to the ~100 MHz bring-up clock).
 fn reapply_chain_tuning(
@@ -3003,7 +3076,8 @@ fn reapply_chain_tuning(
         eprintln!("[nano3s] {why}: nano3s_ipc_set_mode failed -- chain may stay at cold bring-up clock");
     }
     if let Some(mv) = voltage_mv {
-        let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+        rail_seed(true);
+        let rc = rail_request(mv);
         if rc != 0 {
             eprintln!("[nano3s] {why}: nano3s_ipc_set_voltage_raw failed");
         }
@@ -3112,6 +3186,10 @@ fn run_worker(
     let mut psu_override_max_w = load_psu_override_w();
     let mut last_pd_ceiling_logged_w: Option<f64> = None;
 
+    // Clock waiting for the rail to finish climbing (Canaan vf_step_toward:
+    // raise the rail before the clock, lower the clock before the rail).
+    let mut pending_mode: Option<[u32; 4]> = None;
+
     let rc = unsafe { nano3s_ipc_open() };
     let ipc_ok = rc == 0;
     if !ipc_ok {
@@ -3124,12 +3202,26 @@ fn run_worker(
         // IPC_MSG_SET_MODE -- to the persisted frequency if one was saved,
         // otherwise the hardcoded LOW-mode-ish default. Fire-and-forget --
         // rtos_core applies the gradual ramp on its own worker thread.
-        let rc = unsafe { nano3s_ipc_set_mode(startup_pll_freq.as_ptr(), 0) };
+        rail_seed(uptime_secs() > 240.0);
+        // Rail before clock: a persisted point above the rail we start from
+        // comes up at the Low row's clock and moves to its own clock once
+        // the rail has climbed (test.11/12b jumped 3496 -> 3808 in one write
+        // with the clock already up).
+        let start_rail = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
+        let first_mode = if startup_voltage_mv.is_some_and(|mv| mv as i32 > start_rail)
+            && startup_pll_freq[0] > NANO3S_PLL_FREQ_TARGET[0]
+        {
+            pending_mode = Some(startup_pll_freq);
+            NANO3S_PLL_FREQ_TARGET
+        } else {
+            startup_pll_freq
+        };
+        let rc = unsafe { nano3s_ipc_set_mode(first_mode.as_ptr(), 0) };
         if rc != 0 {
             eprintln!("[nano3s] nano3s_ipc_set_mode failed -- chain will stay at cold bring-up clock");
         }
         if let Some(mv) = startup_voltage_mv {
-            let rc = unsafe { nano3s_ipc_set_voltage_raw(mv as i32) };
+            let rc = rail_request(mv as i32);
             if rc != 0 {
                 eprintln!("[nano3s] startup nano3s_ipc_set_voltage_raw failed");
             }
@@ -3199,7 +3291,8 @@ fn run_worker(
                 .and_then(|s| s.trim().parse::<f64>().ok())
         })
     };
-    let mut next_power_check = std::time::Instant::now() + POWER_TARGET_CHECK_INTERVAL;
+    let mut last_effective_safety_w: f64 = POWER_TARGET_SAFETY_W;
+    let mut psu_over_ticks: u32 = 0;
     // `resume_from_idle()` re-powers and re-enumerates the chain, which
     // lands back at rtos_core's ~100MHz cold bring-up default. Track what
     // was actually last applied via a `tune:` command (defaulting to the
@@ -3317,7 +3410,23 @@ fn run_worker(
     }
     auto_tuner.publish(None);
 
+    // Canaan FIT_POUT cadence for the power-target loop.
+    let mut next_fit = std::time::Instant::now();
+
     loop {
+        rail_poll();
+        if let Some(f) = pending_mode
+            && rail_idle()
+        {
+            pending_mode = None;
+            let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+            if rc != 0 {
+                eprintln!("[nano3s] tuning: deferred nano3s_ipc_set_mode failed");
+            } else {
+                eprintln!("[nano3s] tuning: SET_MODE pll_freq={f:?} (after the rail climb)");
+            }
+        }
+
         // Poll for an external pause/resume via MUJINA_CONTROL_FILE,
         // bypassing the scheduler's own pause API.
         match read_and_clear_control_file().as_deref() {
@@ -3479,7 +3588,7 @@ fn run_worker(
                                 }
                             }
                             if last_applied_voltage_mv != Some(target_mv) {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(target_mv) };
+                                let rc = rail_request(target_mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: re-enable nano3s_ipc_set_voltage_raw failed");
                                 } else {
@@ -3536,9 +3645,31 @@ fn run_worker(
                 if fields.len() != 7 {
                     eprintln!("[nano3s] malformed tune directive (want 7 fields): {s}");
                 } else {
+                    // With a power target the voltage is the FIT_POUT seed
+                    // (Canaan rows): the walk starts from the higher of the
+                    // seed and the current rail, so picking a row never
+                    // drops a hashing chain to a bare seed that doesn't hash.
+                    let fit_seed = !fields[5].is_empty();
+                    let cur_rail = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
+                    let req_mv: Option<i32> = if fields[4].is_empty() {
+                        None
+                    } else {
+                        fields[4].parse::<i32>().ok().map(|mv| if fit_seed { mv.max(cur_rail) } else { mv })
+                    };
+                    let rail_rising = req_mv.is_some_and(|mv| mv > cur_rail);
                     if !fields[0].is_empty() {
                         match fields[0..4].iter().map(|f| f.parse::<u32>()).collect::<Result<Vec<u32>, _>>() {
+                            Ok(freq) if rail_rising && freq[0] > last_applied_pll_freq[0] => {
+                                // Rail first, clock once it has arrived.
+                                let f = [freq[0], freq[1], freq[2], freq[3]];
+                                pending_mode = Some(f);
+                                last_applied_pll_freq = f;
+                                temp_throttle_base_freq = f;
+                                psu_ceiling_freq = f;
+                                eprintln!("[nano3s] tuning: SET_MODE pll_freq={freq:?} queued behind the rail climb (via dashboard/API)");
+                            }
                             Ok(freq) => {
+                                pending_mode = None;
                                 let rc = unsafe { nano3s_ipc_set_mode(freq.as_ptr(), 0) };
                                 if rc != 0 {
                                     eprintln!("[nano3s] tuning: nano3s_ipc_set_mode failed");
@@ -3560,14 +3691,17 @@ fn run_worker(
                         }
                     }
                     if !fields[4].is_empty() {
-                        match fields[4].parse::<i32>() {
+                        match req_mv.ok_or(()) {
                             Ok(mv) => {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+                                let rc = rail_request(mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] tuning: nano3s_ipc_set_voltage_raw failed");
                                 } else {
                                     last_applied_voltage_mv = Some(mv);
-                                    eprintln!("[nano3s] tuning: SET_VOLTAGE_RAW target_mv={mv} (via dashboard/API)");
+                                    if fit_seed {
+                                        persist_tuning_set(None, Some(mv as u32), None, None);
+                                    }
+                                    eprintln!("[nano3s] tuning: rail target {mv} mV, 26 mV steps (via dashboard/API)");
                                 }
                             }
                             Err(_) => eprintln!("[nano3s] malformed tune voltage field: {s}"),
@@ -3577,7 +3711,7 @@ fn run_worker(
                         match fields[5].parse::<f64>() {
                             Ok(w) => {
                                 power_target_w = Some(w);
-                                next_power_check = std::time::Instant::now();
+                                next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
                                 eprintln!("[nano3s] tuning: power-target set to {w:.1}W (via dashboard/API)");
                             }
                             Err(_) => eprintln!("[nano3s] malformed tune power-target field: {s}"),
@@ -3610,7 +3744,7 @@ fn run_worker(
                             power_target_w = Some(w);
                             // Act on the new target at the next check
                             // rather than waiting out the old interval.
-                            next_power_check = std::time::Instant::now();
+                            next_fit = std::time::Instant::now();
                             eprintln!("[nano3s] power-target: live target set to {w:.1}W via dashboard/API");
                             disable_auto_tune_for_manual(
                                 &mut auto_tuner,
@@ -3889,6 +4023,32 @@ fn run_worker(
             }
         }
 
+        // Canaan FIT_POUT (pout_reg.c): with a power target set (a Canaan
+        // row or a typed one), walk the rail one 26 mV step per 5 s toward
+        // it, band -2/+1 W, rail 3210..3990 mV. Reads the INA226 itself so
+        // the cadence isn't tied to the ~15 s STATUS refresh, and only steps
+        // once the previous step has been written.
+        if let Some(target_w) = power_target_w
+            && !is_idle
+            && !manual_pause
+            && std::time::Instant::now() >= next_fit
+        {
+            next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
+            if rail_idle() && pending_mode.is_none() {
+                let (_, _, fit_power_w) = read_power_estimate();
+                let goal_w = target_w.min(last_effective_safety_w - auto_tune::AUTO_TUNE_POWER_MARGIN_W as f64);
+                let cur_mv = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
+                if let Some(mv) =
+                    canaan::fit_pout_step(fit_power_w, goal_w, cur_mv, canaan::FIT_MIN_MV, canaan::FIT_MAX_MV)
+                {
+                    eprintln!("[nano3s] fit-pout: power={fit_power_w:.1}W target={goal_w:.1}W rail {cur_mv} -> {mv} mV");
+                    rail_request(mv);
+                    last_applied_voltage_mv = Some(mv);
+                    persist_tuning_set(None, Some(mv as u32), None, None);
+                }
+            }
+        }
+
         let mut st = Nano3sStatus::default();
         if unsafe { nano3s_ipc_get_status(&mut st as *mut _) } == 1 {
             let mut s = status.lock().unwrap();
@@ -3960,7 +4120,9 @@ fn run_worker(
             // path (write_tuning_command's control-file round-trip)
             // that would otherwise race it.
             if power_target_w.is_none() && autotune_hashrate_target_ths.is_none() && power_w > effective_safety_w {
-                let cur_mv = st.voltage_mv as i32;
+                // The rail the stepper is heading to, not the 15 s-old
+                // STATUS readback (which fought the trip on test.12b).
+                let cur_mv = rail_target().unwrap_or(st.voltage_mv as i32);
                 let mut new_mv = cur_mv - POWER_TARGET_STEP_MV;
                 if new_mv == POWER_TARGET_AVOID_MV {
                     new_mv -= POWER_TARGET_STEP_MV;
@@ -3984,7 +4146,7 @@ fn run_worker(
                         // Only ever lower voltage here (the clamp above can
                         // otherwise lift it to POWER_TARGET_MIN_MV).
                         if new_mv < cur_mv {
-                            let rc = unsafe { nano3s_ipc_set_voltage_raw(new_mv) };
+                            let rc = rail_request(new_mv);
                             if rc != 0 {
                                 eprintln!("[nano3s] PSU safety trip: nano3s_ipc_set_voltage_raw failed");
                             } else {
@@ -3993,48 +4155,32 @@ fn run_worker(
                                 auto_tuner.note_external_voltage(new_mv as u16);
                             }
                         }
-                    } else if let Err(e) = write_tuning_command(None, Some(new_mv as u32), None, None) {
-                        eprintln!("[nano3s] PSU safety trip: failed to write tuning command: {e}");
+                    } else if new_mv < cur_mv {
+                        // Applied directly, not through the control file:
+                        // a queued `tune:` would count as a manual command
+                        // and could land on top of a user's pending one.
+                        rail_request(new_mv);
+                        last_applied_voltage_mv = Some(new_mv);
+                        persist_tuning_set(None, Some(new_mv as u32), None, None);
                     }
                 }
             }
 
-            if let Some(target_w) = power_target_w {
-                let cur_mv = st.voltage_mv as i32;
-                let now = std::time::Instant::now();
-
-                let step = if power_w > effective_safety_w {
-                    // Hard safety trip -- always allowed, ignores the
-                    // interval gate.
-                    Some(-POWER_TARGET_STEP_MV)
-                } else if now >= next_power_check {
-                    if power_w < target_w - POWER_TARGET_DEADBAND_W {
-                        Some(POWER_TARGET_STEP_MV)
-                    } else if power_w > target_w + POWER_TARGET_DEADBAND_W {
-                        Some(-POWER_TARGET_STEP_MV)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                if let Some(step) = step {
-                    let mut new_mv = cur_mv + step;
-                    if new_mv == POWER_TARGET_AVOID_MV {
-                        new_mv += step;
-                    }
-                    new_mv = new_mv.clamp(POWER_TARGET_MIN_MV, POWER_TARGET_MAX_MV);
-
-                    if new_mv != cur_mv {
-                        eprintln!(
-                            "[nano3s] power-target: power={power_w:.1}W target={target_w:.1}W cur={cur_mv}mV -> {new_mv}mV"
-                        );
-                        if let Err(e) = write_tuning_command(None, Some(new_mv as u32), None, None) {
-                            eprintln!("[nano3s] power-target: failed to write tuning command: {e}");
-                        }
-                    }
-                    next_power_check = now + POWER_TARGET_CHECK_INTERVAL;
+            last_effective_safety_w = effective_safety_w;
+            if let Some(target_w) = power_target_w
+                && power_w > effective_safety_w
+            {
+                // Hard safety trip -- immediate, ignores the FIT cadence.
+                let cur_mv = rail_target().unwrap_or(st.voltage_mv as i32);
+                let new_mv = canaan::grid_step(cur_mv, -1).max(canaan::FIT_MIN_MV);
+                if new_mv < cur_mv {
+                    eprintln!(
+                        "[nano3s] power-target: SAFETY power={power_w:.1}W > {effective_safety_w:.1}W target={target_w:.1}W cur={cur_mv}mV -> {new_mv}mV"
+                    );
+                    rail_request(new_mv);
+                    last_applied_voltage_mv = Some(new_mv);
+                    persist_tuning_set(None, Some(new_mv as u32), None, None);
+                    next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
                 }
             }
 
@@ -4109,7 +4255,18 @@ fn run_worker(
             // (temp-throttle recovering toward temp_throttle_base_freq
             // with no visibility into why PSU just clamped down),
             // thrashing frequency instead of settling.
-            let voltage_at_floor = (st.voltage_mv as i32) <= POWER_TARGET_MIN_MV;
+            // Canaan's rail floor is 3210 mV, far below where this chain
+            // hashes, and near the top of the V/F line 26 mV barely moves
+            // power (High: ~108 W at both 3808 and 3756 on test.12b). So
+            // the clock steps too once three status ticks in a row (~45 s)
+            // stayed over the trip despite the voltage steps.
+            if power_w > effective_safety_w {
+                psu_over_ticks = psu_over_ticks.saturating_add(1);
+            } else {
+                psu_over_ticks = 0;
+            }
+            let voltage_at_floor = rail_target().unwrap_or(st.voltage_mv as i32) <= canaan::FIT_MIN_MV
+                || psu_over_ticks >= 3;
             let psu_freq_now = std::time::Instant::now();
             if psu_freq_now >= next_psu_freq_check {
                 if voltage_at_floor && power_w > effective_safety_w {
@@ -4220,7 +4377,7 @@ fn run_worker(
                     autotune_candidate = Some(new_freq);
                 }
                 if Some(new_volt as i32) != last_applied_voltage_mv {
-                    let rc = unsafe { nano3s_ipc_set_voltage_raw(new_volt as i32) };
+                    let rc = rail_request(new_volt as i32);
                     if rc != 0 {
                         eprintln!("[nano3s] autotune: nano3s_ipc_set_voltage_raw failed");
                     } else {
@@ -4325,6 +4482,7 @@ fn run_worker(
                     for cmd in cmds {
                         match cmd {
                             AutoTuneCmd::SetMode(f) => {
+                                pending_mode = None;
                                 let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: nano3s_ipc_set_mode failed");
@@ -4339,7 +4497,7 @@ fn run_worker(
                                 }
                             }
                             AutoTuneCmd::SetVoltage(mv) => {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+                                let rc = rail_request(mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: nano3s_ipc_set_voltage_raw failed");
                                 } else {

@@ -206,8 +206,10 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
     }
     // Voltage range and forbidden grid point check.
     if let Some(v) = req.voltage_mv {
-        let max_mv = NANO3S_ENVELOPE.max_voltage_mv as u32;
-        if !(3300..=max_mv).contains(&v)
+        // Canaan's rail range (VOL_MIN 3200 .. VOL_MAX on the grid, 3990):
+        // the Low row's 3200 mV seed must be accepted.
+        let (min_mv, max_mv) = (crate::board::a3197s::RAIL_MIN_MV, crate::board::a3197s::RAIL_MAX_MV);
+        if !(min_mv..=max_mv).contains(&v)
             || u16::try_from(v).is_ok_and(|mv| NANO3S_ENVELOPE.forbidden_voltages_mv.contains(&mv))
         {
             return Err(StatusCode::BAD_REQUEST);
@@ -2595,7 +2597,12 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            validate_board_tuning(&tuning_req(None, Some(NANO3S_ENVELOPE.max_voltage_mv as u32))),
+            validate_board_tuning(&tuning_req(None, Some(crate::board::a3197s::RAIL_MAX_MV))),
+            Ok(())
+        );
+        // Canaan Low row seed.
+        assert_eq!(
+            validate_board_tuning(&tuning_req(Some([174, 194, 214, 234]), Some(3200))),
             Ok(())
         );
         assert_eq!(
@@ -2624,13 +2631,13 @@ mod tests {
             validate_board_tuning(&tuning_req(Some([500, 490, 510, 520]), None)),
             Err(StatusCode::BAD_REQUEST)
         );
-        // Voltage outside [3300, NANO3S_ENVELOPE.max_voltage_mv] (3912 mV).
+        // Voltage outside Canaan's rail range [3200, 3990].
         assert_eq!(
-            validate_board_tuning(&tuning_req(None, Some(3299))),
+            validate_board_tuning(&tuning_req(None, Some(3199))),
             Err(StatusCode::BAD_REQUEST)
         );
         assert_eq!(
-            validate_board_tuning(&tuning_req(None, Some(NANO3S_ENVELOPE.max_voltage_mv as u32 + 1))),
+            validate_board_tuning(&tuning_req(None, Some(crate::board::a3197s::RAIL_MAX_MV + 1))),
             Err(StatusCode::BAD_REQUEST)
         );
         // Forbidden voltage grid point (3600 mV).
