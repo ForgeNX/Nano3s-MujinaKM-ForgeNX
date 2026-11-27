@@ -1,6 +1,6 @@
 [package]
 name = "mujina-miner"
-version = "5.2.0"
+version = "5.2.0-ixcanaan.1"
 edition.workspace = true
 description = "Bitcoin mining software"
 license.workspace = true

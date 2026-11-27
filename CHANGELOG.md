@@ -1,5 +1,28 @@
 # Changelog
 
+## v5.2.0-ixcanaan.1 (Unreleased, Avalon Nano 3S)
+IxTech's v5.2.0 with Canaan's official A3197S data and a fixed autotuner.
+- **Official PLL order and tables**: A3197S PLL bring-up sequence, CPM
+  table, PVT and DC-DC encoding from Canaan's canaan_sdk_for_linux
+  v1.1.2-alpha (rtos_core.elf 521d1718).
+- **Canaan Low/Mid/High rows**: 174/302/396 MHz, 3200/3300/3450 mV seed,
+  62/95/133 W, 80/85/90 C, PLL domains base/+20/+40/+60. The rail walks
+  toward the row's power target (FIT_POUT: 26 mV per 5 s). Every rail
+  change goes out one 26 mV code at a time and is never coalesced into one
+  jump. Rails are raised before clocks.
+- **Autotuner**: IxTech's AutoTune/ChipTuner, now seeded from the Canaan
+  rows. The search stays within a few 26 mV steps of the Canaan V/F line
+  plus a learned per-unit offset, with a 6 MHz frequency step (Canaan's
+  aging step). It judges on a longer, less noisy hashrate window and has
+  per-profile temp/power caps from the rows.
+- **Fixes**: control-file directives are queued instead of overwriting
+  each other; the startup script's hidden 62 W power target is gone; fan
+  mode and display page are restored at boot; selecting a Canaan row clears
+  per-chip offsets on the chips; the log watchdog rotates in place instead
+  of killing minerd (a restart could hang in the rtos IPC open).
+- **Removed**: buzzer sound engine, `/api/v0/sound*`, the Sounds menu and
+  the button beep.
+
 ## v5.2.0 (Unreleased)
 - **NerdQX Standalone Embedded Firmware (`mujina-esp32`)**:
   - Embedded firmware crate for NerdQX (ESP32-S3R8 + 4x BM1370, `192.168.4.40`).
