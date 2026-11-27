@@ -3042,6 +3042,14 @@ fn rail_target() -> Option<i32> {
     RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.target())
 }
 
+/// True while the stepper is still walking the rail up.
+fn rail_rising() -> bool {
+    RAIL.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|r| r.target() > r.current())
+}
+
 fn rail_idle() -> bool {
     RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|r| r.is_idle())
 }
@@ -3366,9 +3374,13 @@ fn run_worker(
             auto_tune_env.max_hash.power_w, auto_tune_env.max_hash.temp_c,
         );
     } else {
-        eprintln!("[nano3s] auto-tune: {} missing/invalid, using built-in cap constants", auto_tune::CALI_PATH);
+        eprintln!(
+            "[nano3s] auto-tune: {} missing/invalid, using Canaan board_cali_nano3s.h rows (Low 62W/80C, Mid 95W/85C, High 133W/90C)",
+            auto_tune::CALI_PATH
+        );
     }
     let mut auto_tuner = AutoTune::with_envelope_and_cali(auto_tune_env, auto_tune_cali);
+    auto_tuner.set_calibrated(auto_tune_env_from_file);
     auto_tuner.set_fan_target(persisted_tuning.auto_fan_target_c);
     auto_tuner.set_continuous(persisted_tuning.continuous);
     if let Some(p) = persisted_tuning.auto_tune_profile {
@@ -3395,9 +3407,14 @@ fn run_worker(
     // and its base point hasn't moved since the last tick.
     let new_chip_tuner = |p: Option<TuneChoice>, o: [i16; CHIP_COUNT]| {
         let mut cfg = ChipTunerConfig::default();
-        if p == Some(TuneChoice::Profile(TuneProfile::MaxHash)) {
-            cfg.max_board_fail_pct = 25.0;
-        }
+        // Per-chip SmartSpeed readings are ~131 s windows: drop 9 ticks
+        // (135 s) after each move, not 2 (30 s, still the old offsets),
+        // then judge 9 ticks. Steps are Canaan's aging step (6 MHz), and a
+        // trial reverts on a board fail rate Canaan would call dirty.
+        cfg.discard_ticks = auto_tune::AUTO_TUNE_JUDGE_SKIP_CYCLES;
+        cfg.settle_ticks = 9;
+        cfg.step_mhz = canaan::AGING_STEP_MHZ as i16;
+        cfg.max_board_fail_pct = if p == Some(TuneChoice::Profile(TuneProfile::MaxHash)) { 6.0 } else { 4.0 };
         ChipTuner::new(cfg, chip_goal(p), o)
     };
     let mut chip_tuner = persisted_tuning
@@ -3567,6 +3584,32 @@ fn run_worker(
                         temp_throttle_base_freq = last_applied_pll_freq;
                         psu_ceiling_freq = last_applied_pll_freq;
                         auto_tuner.pick(profile, parsed.as_ref().ok().and_then(|d| d.fan_target_c));
+                        // Profiles start where Canaan does: the row's clock
+                        // (Quiet=Low, Efficient/Balanced=Mid, MaxHash=High)
+                        // at this unit's V/F rail; rail before clock.
+                        if let Some((f, mv)) = auto_tuner.seed_point(profile) {
+                            let cur = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
+                            rail_request(mv);
+                            last_applied_voltage_mv = Some(mv);
+                            if mv > cur && f[0] > last_applied_pll_freq[0] {
+                                pending_mode = Some(f);
+                            } else {
+                                pending_mode = None;
+                                let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+                                if rc != 0 {
+                                    eprintln!("[nano3s] auto-tune: seed nano3s_ipc_set_mode failed");
+                                }
+                            }
+                            last_applied_pll_freq = f;
+                            temp_throttle_base_freq = f;
+                            psu_ceiling_freq = f;
+                            persist_tuning_set(Some(f), Some(mv as u32), None, None);
+                            auto_tuner.note_external_voltage(mv as u16);
+                            eprintln!(
+                                "[nano3s] auto-tune: {profile:?} starts at the Canaan row {f:?} @ {mv} mV (V/F offset {} mV)",
+                                auto_tuner.vf_offset_mv()
+                            );
+                        }
                         if let TuneChoice::Target(t) = profile
                             && let Some((mt, mem)) = load_tuning().target_memory
                             && auto_tune::targets_match(t, mt)
@@ -4481,6 +4524,16 @@ fn run_worker(
                     cmds.extend(auto_tuner.fan_tick(fan_temp));
                     for cmd in cmds {
                         match cmd {
+                            AutoTuneCmd::SetMode(f) if rail_rising() => {
+                                // The V/F window raised the rail first; the
+                                // clock follows once it has arrived.
+                                pending_mode = Some(f);
+                                last_applied_pll_freq = f;
+                                temp_throttle_base_freq = f;
+                                psu_ceiling_freq = f;
+                                persist_tuning_set(Some(f), None, None, None);
+                                eprintln!("[nano3s] auto-tune: SET_MODE pll_freq={f:?} queued behind the rail climb");
+                            }
                             AutoTuneCmd::SetMode(f) => {
                                 pending_mode = None;
                                 let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };

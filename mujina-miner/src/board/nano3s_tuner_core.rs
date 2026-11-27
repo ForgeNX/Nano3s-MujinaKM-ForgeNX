@@ -95,6 +95,11 @@ pub struct TuneEnvelope {
     /// walk locks. A value above 1 also enables the power-at-equal-hashrate
     /// acceptance (see `evaluate_inner`).
     pub trim_steps_per_judgement: u8,
+    /// With `average_judgement`, ticks after a change whose samples are
+    /// dropped before averaging starts (0 = the old `settle_cycles / 4`).
+    /// Set it past one hashrate measurement window so the mean only holds
+    /// samples taken entirely at the new point.
+    pub judge_skip_cycles: u32,
 }
 
 impl TuneEnvelope {
@@ -135,6 +140,7 @@ impl TuneEnvelope {
             average_judgement: false,
             best_point_margin_w: 0.0,
             trim_steps_per_judgement: 1,
+            judge_skip_cycles: 0,
         }
     }
 
@@ -921,9 +927,12 @@ impl AutoTuner {
             self.cycle += 1;
         }
         if self.enabled && self.envelope.average_judgement {
-            if self.envelope.settle_cycles >= 12
-                && self.cycles_since_change == self.envelope.settle_cycles / 4
-            {
+            let skip = if self.envelope.judge_skip_cycles > 0 {
+                self.envelope.judge_skip_cycles
+            } else {
+                self.envelope.settle_cycles / 4
+            };
+            if self.envelope.settle_cycles >= 12 && self.cycles_since_change == skip {
                 self.acc = Accum::default();
             }
             self.acc.add(m);
@@ -2500,6 +2509,7 @@ mod tests {
             average_judgement: false,
             best_point_margin_w: 0.0,
             trim_steps_per_judgement: 1,
+            judge_skip_cycles: 0,
         }
     }
 

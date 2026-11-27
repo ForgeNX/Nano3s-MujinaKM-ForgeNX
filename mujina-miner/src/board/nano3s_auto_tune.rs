@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::nano3s_canaan::{self as canaan, CanaanRow};
 use super::nano3s_tuner_core::{
     AutoTuner, CapLimits, Metrics, SearchMemory, TuneAction, TuneEnvelope, TunePhase, TuneProfile, TuneSetpoint,
     TuneTarget,
@@ -22,11 +23,15 @@ use super::nano3s_tuner_core::{
 /// adapter gates on wall clock so a faster refresh cannot shorten a settle.
 pub(crate) const AUTO_TUNE_TICK: Duration = Duration::from_secs(15);
 
-/// Settle = 20 ticks x 15 s = 300 s, two SmartSpeed windows (~131.1 s each).
-/// The tuner judges the MEAN of every tick since the last change (SmartSpeed
-/// hashrate is 3-5 % noisy window to window), so a step is judged on
-/// hashrate/fail-rate that reflect it.
-pub(crate) const AUTO_TUNE_SETTLE_CYCLES: u32 = 20;
+/// Settle = 28 ticks x 15 s = 420 s. The hashrate is SmartSpeed's measured
+/// pass count (`ghsspd`), one ~131 s window at a time; the first 9 ticks
+/// (135 s) after a change are dropped (`AUTO_TUNE_JUDGE_SKIP_CYCLES`) so the
+/// mean only holds windows measured entirely at the new point (~2.2 fresh
+/// windows per judgement). IxTech's 20-tick settle reset at tick 5 (75 s)
+/// and mixed in a window straddling the change: 3-5 % noise against a 3 %
+/// improvement margin.
+pub(crate) const AUTO_TUNE_SETTLE_CYCLES: u32 = 28;
+pub(crate) const AUTO_TUNE_JUDGE_SKIP_CYCLES: u32 = 9;
 /// One tick (15 s) between thermal back-off steps (spec: ~12-15 s).
 pub(crate) const AUTO_TUNE_SAFETY_SETTLE_CYCLES: u32 = 1;
 /// 4 ticks (60 s) between power-cap back-off steps. At one tick, warming
@@ -57,53 +62,60 @@ pub(crate) const BACKSTOP_TEMP_C: f64 = 97.0;
 pub(crate) const BACKSTOP_STEP_MHZ: u32 = 30;
 pub(crate) const BACKSTOP_FLOOR_MHZ: u32 = 100;
 
-/// Nano 3S envelope. Sources:
-/// - frequency 210..440 base, step 10: aadhi's `tune:` clamp (LOW anchor
-///   base 210 in hashrate_cali.ini; 440 so base+60 = 500 MHz = per-domain cap).
-/// - voltage 3392..3800, step 26, forbid 3600: LOW anchor 3392, POWER_TARGET_MAX_MV
-///   3800, DC/DC step 26 mV, 3600 = core-domain migration collapse
-///   (POWER_TARGET_AVOID_MV).
-/// - temp caps (hottest chip, `temp_max`): hashrate_cali.ini limits LOW 80 /
-///   MED 85 / HIGH 90 C; fan PID targets ~90 C and its emergency is 100 C;
-///   the 97 C autotune ceiling is the absolute backstop. Quiet 70, Efficient
-///   80 (LOW limit), Balanced 85 (MED limit), MaxHash 88 (under HIGH's 90 so
-///   the tuner backs off before the fan PID is at its target).
-/// - power caps are WHOLE-BOARD watts (INA226 input power): Quiet 60,
-///   Efficient 90, Balanced 110 bracket the baselines (50.6 W LOW, 95.8 W
-///   MED/338-398). MaxHash 137 = POWER_TARGET_SAFETY_W; every cap is further
-///   clamped at runtime by `auto_tune_power_ceiling(effective_safety_w)`.
-/// - max_fail_rate_pct 10: the baselines show fail < ~10 % marks usable
-///   points (14.5 % at 3496/LOW, 2.8-3.2 % at the good points).
+/// Nano 3S envelope, from Canaan's V/F data (`nano3s_canaan`), not the
+/// BM1370-derived limits it started from:
+/// - frequency: Low's pll_start 174 MHz up to High's 396 plus Canaan's aging
+///   range (6 x 6 MHz) = 432 base (456/476/496 domains stay under 580).
+/// - voltage: Canaan VOL_MIN..VOL_MAX on the DC-DC grid, 3210..3990 mV,
+///   3600 forbidden. Inside that, [`AutoTune`] keeps every point within
+///   +/-4 grid steps of this unit's V/F line (Canaan's rows plus a learned
+///   offset), so a continuous trim can't walk the rail off the line (it
+///   walked 3834 -> 3574 at 320-380 MHz on the v5.2 build).
+/// - caps: Canaan's rows (Low 62 W / 80 C, Mid 95 W / 85 C, High 133 W /
+///   90 C) mapped the way IxTech's `envelope_from_cali` maps a cali file:
+///   Quiet = Low, Efficient = (Mid W, Low C), Balanced = (Mid W, High C),
+///   MaxHash = High. Every cap is further clamped at runtime by
+///   `auto_tune_power_ceiling(effective_safety_w)`.
+/// - max_fail_rate_pct 4: clean points on this unit measure 0.7-2.9 %
+///   (SmartSpeed spd_dh); IxTech's 10 % let trims settle on dirty points.
 pub(crate) const NANO3S_ENVELOPE: TuneEnvelope = TuneEnvelope {
-    min_freq_mhz: 210.0,
-    // 460 -> 520 and 3860 -> 3912 mV (two DC/DC grid steps) on 2026-11-13
-    // (Grant): at 460/3860 the board drew ~122 W, under a 140 W target on a
-    // Mean Well supply. Power caps, the 10 % fail limit, the temp caps and
-    // the 97 C backstop still bound every profile and target.
-    max_freq_mhz: 520.0,
-    freq_step_mhz: 10.0,
-    min_voltage_mv: 3392,
-    max_voltage_mv: 3912,
+    min_freq_mhz: canaan::VF_MIN_MHZ as f32,
+    max_freq_mhz: canaan::VF_MAX_MHZ as f32,
+    freq_step_mhz: 6.0,
+    min_voltage_mv: canaan::FIT_MIN_MV as u16,
+    max_voltage_mv: canaan::FIT_MAX_MV as u16,
     voltage_step_mv: 26,
     forbidden_voltages_mv: &[3600],
     settle_cycles: AUTO_TUNE_SETTLE_CYCLES,
     safety_settle_cycles: AUTO_TUNE_SAFETY_SETTLE_CYCLES,
     power_settle_cycles: AUTO_TUNE_POWER_SETTLE_CYCLES,
-    quiet: CapLimits { temp_c: 70.0, power_w: 60.0 },
-    efficient: CapLimits { temp_c: 80.0, power_w: 90.0 },
-    balanced: CapLimits { temp_c: 90.0, power_w: 90.0 },
-    max_hash: CapLimits { temp_c: 92.0, power_w: 137.0 },
-    target_temp_c: 92.0,
-    target_hashrate_power_w: 137.0,
+    quiet: CapLimits { temp_c: canaan::ROW_LOW.temp_c, power_w: canaan::ROW_LOW.power_w },
+    efficient: CapLimits { temp_c: canaan::ROW_LOW.temp_c, power_w: canaan::ROW_MID.power_w },
+    balanced: CapLimits { temp_c: canaan::ROW_HIGH.temp_c, power_w: canaan::ROW_MID.power_w },
+    max_hash: CapLimits { temp_c: canaan::ROW_HIGH.temp_c, power_w: canaan::ROW_HIGH.power_w },
+    target_temp_c: canaan::ROW_HIGH.temp_c,
+    target_hashrate_power_w: canaan::ROW_HIGH.power_w,
     target_power_headroom: 1.05,
-    max_fail_rate_pct: Some(10.0),
+    max_fail_rate_pct: Some(4.0),
     average_judgement: true,
     // 3 W below the cap: a point inside it counts as "at cap" and is never
     // recorded as known-good (the 308<->318 MHz oscillation of run 1).
     best_point_margin_w: 3.0,
     // Run 2: one 26 mV step moves J/TH < 1 %, below the acceptance margin.
     trim_steps_per_judgement: 3,
+    judge_skip_cycles: AUTO_TUNE_JUDGE_SKIP_CYCLES,
 };
+
+/// Canaan's rows as calibration modes, for a unit without a cali file.
+pub(crate) fn canaan_cali_modes() -> [CaliMode; 3] {
+    canaan::ROWS.map(|r| CaliMode {
+        power_w: r.power_w,
+        temp_c: r.temp_c,
+        mv: r.mv,
+        mhz: r.pll_mhz,
+        spacing_mhz: r.interval_mhz,
+    })
+}
 
 /// Where the device's factory calibration lives.
 pub(crate) const CALI_PATH: &str = "/data/factory/hashrate_cali.ini";
@@ -179,7 +191,9 @@ pub(crate) fn parse_cali(text: &str) -> Option<[CaliMode; 3]> {
 /// constants; the PSU ceiling is applied on top at runtime.
 pub(crate) fn envelope_from_cali(c: &[CaliMode; 3]) -> TuneEnvelope {
     TuneEnvelope {
-        min_voltage_mv: c[0].mv,
+        // A cali row voltage is a seed; the V/F window in `AutoTune` does
+        // the real bounding, so the floor stays Canaan's VOL_MIN.
+        min_voltage_mv: c[0].mv.max(NANO3S_ENVELOPE.min_voltage_mv),
         quiet: CapLimits { temp_c: c[0].temp_c, power_w: c[0].power_w },
         efficient: CapLimits { temp_c: c[0].temp_c, power_w: c[1].power_w },
         balanced: CapLimits { temp_c: c[2].temp_c, power_w: c[1].power_w },
@@ -197,11 +211,107 @@ pub(crate) fn load_envelope(path: &str) -> (TuneEnvelope, bool) {
     (env, ok)
 }
 
+/// The bool is true when the file was used; without one (Ryan's unit has
+/// none) Canaan's own rows stand in, so recovery points and caps still come
+/// from official data rather than nothing.
 pub(crate) fn load_envelope_with_cali(path: &str) -> (TuneEnvelope, Option<[CaliMode; 3]>, bool) {
     match std::fs::read_to_string(path).ok().as_deref().and_then(parse_cali) {
         Some(c) => (envelope_from_cali(&c), Some(c), true),
-        None => (NANO3S_ENVELOPE, None, false),
+        None => {
+            let c = canaan_cali_modes();
+            (envelope_from_cali(&c), Some(c), false)
+        }
     }
+}
+
+/// The cali modes as Canaan rows (V/F line and profile seeds).
+pub(crate) fn rows_from_cali(c: &[CaliMode; 3]) -> [CanaanRow; 3] {
+    let names = ["low", "mid", "high"];
+    let mut out = canaan::ROWS;
+    for (i, m) in c.iter().enumerate() {
+        out[i] = CanaanRow {
+            name: names[i],
+            power_w: m.power_w,
+            temp_c: m.temp_c,
+            mv: m.mv,
+            pll_mhz: m.mhz,
+            interval_mhz: m.spacing_mhz,
+        };
+    }
+    out
+}
+
+/// Canaan row a profile starts from: Quiet = Low, Efficient / Balanced =
+/// Mid, MaxHash = High.
+pub(crate) fn profile_row(rows: &[CanaanRow; 3], p: TuneProfile) -> CanaanRow {
+    match p {
+        TuneProfile::Quiet => rows[0],
+        TuneProfile::Efficient | TuneProfile::Balanced => rows[1],
+        TuneProfile::MaxHash => rows[2],
+    }
+}
+
+/// Grid steps either side of the unit's V/F line the tuner may use.
+pub(crate) const VF_WINDOW_STEPS: i32 = 4;
+
+/// `[lo, hi]` rail window at `freq_mhz` around the unit's V/F line.
+pub(crate) fn vf_window(rows: &[CanaanRow; 3], freq_mhz: f32, offset_mv: i32) -> (i32, i32) {
+    let mid = canaan::unit_vf_mv(rows, freq_mhz, offset_mv);
+    let w = VF_WINDOW_STEPS * VOLT_STEP_MV;
+    let lo = (mid - w).max(NANO3S_ENVELOPE.min_voltage_mv as i32);
+    let hi = (mid + w).min(NANO3S_ENVELOPE.max_voltage_mv as i32);
+    (snap_voltage_mv(lo as i64) as i32, snap_voltage_mv(hi as i64) as i32)
+}
+
+/// Keeps tuner commands on the unit's V/F line: a voltage is clamped into
+/// the window at the current clock; a clock change whose window starts
+/// above the current rail raises the rail first (Canaan vf_step_toward).
+/// Returns the commands plus the voltage the rail ends at, if it moved.
+pub(crate) fn constrain_to_vf(
+    cmds: Vec<AutoTuneCmd>,
+    rows: &[CanaanRow; 3],
+    offset_mv: i32,
+    cur_freq_mhz: f32,
+    cur_mv: i32,
+) -> (Vec<AutoTuneCmd>, Option<i32>) {
+    let mut out = Vec::with_capacity(cmds.len() + 1);
+    let mut rail = cur_mv;
+    let mut moved = None;
+    for c in cmds {
+        match c {
+            AutoTuneCmd::SetVoltage(mv) => {
+                let (lo, hi) = vf_window(rows, cur_freq_mhz, offset_mv);
+                let v = mv.clamp(lo, hi);
+                if v != rail {
+                    out.push(AutoTuneCmd::SetVoltage(v));
+                    rail = v;
+                    moved = Some(v);
+                } else if v != mv {
+                    // Clamped back onto the current rail: nothing to send,
+                    // but the tuner must learn its trim didn't happen.
+                    moved = Some(v);
+                }
+            }
+            AutoTuneCmd::SetMode(f) => {
+                let (lo, hi) = vf_window(rows, f[0] as f32, offset_mv);
+                if rail < lo {
+                    out.push(AutoTuneCmd::SetVoltage(lo));
+                    rail = lo;
+                    moved = Some(lo);
+                    out.push(AutoTuneCmd::SetMode(f));
+                } else if rail > hi {
+                    out.push(AutoTuneCmd::SetMode(f));
+                    out.push(AutoTuneCmd::SetVoltage(hi));
+                    rail = hi;
+                    moved = Some(hi);
+                } else {
+                    out.push(AutoTuneCmd::SetMode(f));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    (out, moved)
 }
 
 pub(crate) fn cali_recovery_point(
@@ -940,6 +1050,14 @@ pub(crate) struct AutoTune {
     fan_restore_pending: bool,
     manual_fan_duty: Option<u8>,
     chip_status: Option<ChipTuneStatus>,
+    /// Canaan rows (the cali file's, else the official table): profile
+    /// seeds and the V/F line the search is kept on.
+    rows: [CanaanRow; 3],
+    /// True when the rows came from this unit's own cali file.
+    calibrated: bool,
+    /// This unit's offset above the rows' V/F line, learned from a clean
+    /// hashing point (`None` until one is seen).
+    vf_offset_mv: Option<i32>,
 }
 
 impl AutoTune {
@@ -967,6 +1085,45 @@ impl AutoTune {
             fan_restore_pending: false,
             manual_fan_duty: None,
             chip_status: None,
+            rows: cali_modes.as_ref().map(rows_from_cali).unwrap_or(canaan::ROWS),
+            calibrated: false,
+            vf_offset_mv: None,
+        }
+    }
+
+    /// Whether the rows are this unit's calibration (offset starts at 0)
+    /// or Canaan's generic table (offset starts at
+    /// `canaan::UNCALIBRATED_VF_OFFSET_MV` until measured).
+    pub(crate) fn set_calibrated(&mut self, calibrated: bool) {
+        self.calibrated = calibrated;
+    }
+
+    pub(crate) fn vf_offset_mv(&self) -> i32 {
+        self.vf_offset_mv.unwrap_or(if self.calibrated { 0 } else { canaan::UNCALIBRATED_VF_OFFSET_MV })
+    }
+
+    /// Where a profile starts: its Canaan row's clock at this unit's V/F
+    /// rail. `None` for targets (they keep their own memory/start).
+    pub(crate) fn seed_point(&self, choice: TuneChoice) -> Option<([u32; 4], i32)> {
+        let TuneChoice::Profile(p) = choice else { return None };
+        let row = profile_row(&self.rows, p);
+        let base = (row.pll_mhz as f32).clamp(self.envelope.min_freq_mhz, self.envelope.max_freq_mhz);
+        let mv = canaan::unit_vf_mv(&self.rows, base, self.vf_offset_mv());
+        Some((domain_freqs(base), mv))
+    }
+
+    /// Learns the unit's V/F offset from a clean, hashing point.
+    fn learn_vf_offset(&mut self, m: &Metrics) {
+        let clean = m.hashrate_ths > 0.0
+            && m.frequency_mhz > 0.0
+            && m.fail_rate_pct.is_some_and(|f| f <= self.envelope.max_fail_rate_pct.unwrap_or(4.0));
+        if !clean {
+            return;
+        }
+        if self.vf_offset_mv.is_none() || self.tuner.phase() == TunePhase::Locked {
+            let o = canaan::unit_vf_offset_mv(&self.rows, m.frequency_mhz, m.core_voltage_mv as i32)
+                .clamp(0, canaan::MAX_VF_OFFSET_MV);
+            self.vf_offset_mv = Some(o);
         }
     }
 
@@ -1230,6 +1387,7 @@ impl AutoTune {
             adjusted.fan_auto = Some(true);
             adjusted.fan_min_percent = Some(self.fan.duty_percent());
         }
+        self.learn_vf_offset(m);
         let action = self.tuner.evaluate(&adjusted);
         match action {
             Some(TuneAction::SetFanMinPercent(pct)) => {
@@ -1239,7 +1397,24 @@ impl AutoTune {
             Some(TuneAction::RestoreFanAuto) => self.fan_restore_pending = true,
             _ => {}
         }
-        action.map(action_to_cmds).unwrap_or_default()
+        let cmds = action.map(action_to_cmds).unwrap_or_default();
+        // Safety back-offs (thermal / power / backstop) only ever lower the
+        // clock or rail; never hold those back. Everything else stays on the
+        // unit's V/F line.
+        if self.tuner.phase() == TunePhase::BackedOff {
+            return cmds;
+        }
+        let (cmds, moved) = constrain_to_vf(
+            cmds,
+            &self.rows,
+            self.vf_offset_mv(),
+            m.frequency_mhz,
+            m.core_voltage_mv as i32,
+        );
+        if let Some(v) = moved {
+            self.tuner.note_external_voltage(v as u16);
+        }
+        cmds
     }
 
     fn events(&self) -> Vec<AutoTuneEvent> {
@@ -1290,6 +1465,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profiles_seed_from_canaan_rows_on_the_unit_vf_line() {
+        let mut o = AutoTune::with_envelope_and_cali(NANO3S_ENVELOPE, Some(canaan_cali_modes()));
+        // Uncalibrated, nothing measured yet: rows + 520 mV.
+        let (f, mv) = o.seed_point(TuneChoice::Profile(TuneProfile::Efficient)).unwrap();
+        assert_eq!(f, [302, 322, 342, 362]);
+        assert_eq!(mv, 3834);
+        let (f, _) = o.seed_point(TuneChoice::Profile(TuneProfile::Quiet)).unwrap();
+        assert_eq!(f, [174, 194, 214, 234]);
+        let (f, mv) = o.seed_point(TuneChoice::Profile(TuneProfile::MaxHash)).unwrap();
+        assert_eq!((f[0], mv), (396, 3990));
+        assert_eq!(o.seed_point(TuneChoice::Target(TuneTarget::Power(100.0))), None);
+        // A clean point measured at 302 @ 3808 teaches +508.
+        o.enable(TuneProfile::Efficient);
+        let m = metrics_from_readings(60.0, 92.0, 4800, 302, 3808, 1.5).unwrap();
+        let _ = o.evaluate(&m);
+        assert_eq!(o.vf_offset_mv(), 508);
+        // A dirty point doesn't.
+        let mut o2 = AutoTune::with_envelope_and_cali(NANO3S_ENVELOPE, Some(canaan_cali_modes()));
+        o2.enable(TuneProfile::Efficient);
+        let _ = o2.evaluate(&metrics_from_readings(60.0, 65.0, 300, 302, 3314, 70.0).unwrap());
+        assert_eq!(o2.vf_offset_mv(), canaan::UNCALIBRATED_VF_OFFSET_MV);
+        // A calibrated unit trusts its own rows.
+        o2.set_calibrated(true);
+        assert_eq!(o2.vf_offset_mv(), 0);
+    }
+
+    #[test]
+    fn tuner_commands_stay_on_the_vf_line() {
+        let rows = canaan::ROWS;
+        // The v5.2 failure: continuous trim walking 320 MHz down to 3574 mV.
+        let (cmds, moved) = constrain_to_vf(vec![AutoTuneCmd::SetVoltage(3574)], &rows, 520, 320.0, 3834);
+        let (lo, _) = vf_window(&rows, 320.0, 520);
+        assert_eq!(cmds, vec![AutoTuneCmd::SetVoltage(lo)]);
+        assert_eq!(moved, Some(lo));
+        assert!(lo > 3574);
+        // Clock up across the line: rail first, then clock.
+        let (cmds, _) = constrain_to_vf(vec![AutoTuneCmd::SetMode([396, 416, 436, 456])], &rows, 520, 302.0, 3808);
+        let (lo396, _) = vf_window(&rows, 396.0, 520);
+        assert_eq!(cmds, vec![AutoTuneCmd::SetVoltage(lo396), AutoTuneCmd::SetMode([396, 416, 436, 456])]);
+        // Clock down below the window: clock first, then rail.
+        let (cmds, _) = constrain_to_vf(vec![AutoTuneCmd::SetMode([174, 194, 214, 234])], &rows, 520, 396.0, 3990);
+        let (_, hi174) = vf_window(&rows, 174.0, 520);
+        assert_eq!(cmds, vec![AutoTuneCmd::SetMode([174, 194, 214, 234]), AutoTuneCmd::SetVoltage(hi174)]);
+        // Inside the window: untouched.
+        let (cmds, moved) = constrain_to_vf(vec![AutoTuneCmd::SetVoltage(3808)], &rows, 520, 302.0, 3834);
+        assert_eq!((cmds, moved), (vec![AutoTuneCmd::SetVoltage(3808)], Some(3808)));
+        // Never 3600, always on the grid.
+        for f in [174.0, 250.0, 302.0, 350.0, 396.0, 432.0] {
+            let (lo, hi) = vf_window(&rows, f, 520);
+            assert!(lo <= hi && lo != 3600 && hi != 3600);
+            assert_eq!(snap_voltage_mv(lo as i64) as i32, lo);
+        }
+    }
+
+    #[test]
     fn voltage_snaps_to_the_grid_and_skips_3600() {
         assert_eq!(snap_voltage_mv(3392), 3392);
         assert_eq!(snap_voltage_mv(3496), 3496);
@@ -1302,21 +1532,23 @@ mod tests {
 
     #[test]
     fn voltage_clamps_to_the_envelope() {
-        assert_eq!(snap_voltage_mv(1000), 3392);
+        // Canaan VOL_MIN..VOL_MAX on the grid.
+        assert_eq!(snap_voltage_mv(1000), 3210);
         assert_eq!(snap_voltage_mv(3380), 3392);
         assert_eq!(snap_voltage_mv(3790), 3782);
         assert_eq!(snap_voltage_mv(3805), 3808);
-        assert_eq!(snap_voltage_mv(9000), 3912);
+        assert_eq!(snap_voltage_mv(9000), 3990);
     }
 
     #[test]
     fn domain_freqs_are_clamped_and_spaced() {
         assert_eq!(domain_freqs(210.0), [210, 230, 250, 270]);
         assert_eq!(domain_freqs(338.0), [338, 358, 378, 398]);
-        assert_eq!(domain_freqs(440.0), [440, 460, 480, 500]);
-        assert_eq!(domain_freqs(460.0), [460, 480, 500, 520]);
-        assert_eq!(domain_freqs(100.0), [210, 230, 250, 270]);
-        assert_eq!(domain_freqs(900.0), [520, 540, 560, 580]);
+        // Canaan V/F range: Low pll_start 174 .. High 396 + aging 36 = 432.
+        assert_eq!(domain_freqs(396.0), [396, 416, 436, 456]);
+        assert_eq!(domain_freqs(440.0), [432, 452, 472, 492]);
+        assert_eq!(domain_freqs(100.0), [174, 194, 214, 234]);
+        assert_eq!(domain_freqs(900.0), [432, 452, 472, 492]);
     }
 
     #[test]
@@ -1418,9 +1650,9 @@ mod tests {
     #[test]
     fn voltage_clamps_stay_on_the_grid() {
         assert_eq!(snap_voltage_mv(3800), 3808);
-        assert_eq!(snap_voltage_mv(9999), 3912);
+        assert_eq!(snap_voltage_mv(9999), 3990);
         assert_eq!(snap_voltage_mv(3392), 3392);
-        assert_eq!(snap_voltage_mv(1000), 3392);
+        assert_eq!(snap_voltage_mv(1000), 3210);
         assert_eq!(snap_voltage_mv(3600), 3574);
         assert_eq!(snap_voltage_mv(3704), 3704);
     }
@@ -1428,13 +1660,17 @@ mod tests {
     #[test]
     fn envelope_is_nano_shaped() {
         let e = NANO3S_ENVELOPE;
-        assert_eq!(e.settle_cycles as u64 * AUTO_TUNE_TICK.as_secs(), 300);
+        assert_eq!(e.settle_cycles as u64 * AUTO_TUNE_TICK.as_secs(), 420);
+        // Averaging starts past one ~131 s SmartSpeed window.
+        assert!(e.judge_skip_cycles as u64 * AUTO_TUNE_TICK.as_secs() >= 132);
+        assert_eq!((e.min_freq_mhz, e.max_freq_mhz), (174.0, 432.0));
+        assert_eq!((e.min_voltage_mv, e.max_voltage_mv), (3210, 3990));
         assert_eq!(e.power_settle_cycles as u64 * AUTO_TUNE_TICK.as_secs(), 60);
         assert!(e.average_judgement);
         assert_eq!(e.best_point_margin_w, 3.0);
         assert_eq!(e.voltage_step_mv, 26);
         assert!(e.forbidden_voltages_mv.contains(&3600));
-        assert_eq!(e.max_fail_rate_pct, Some(10.0));
+        assert_eq!(e.max_fail_rate_pct, Some(4.0));
     }
 
     #[test]
@@ -1486,10 +1722,14 @@ mod tests {
         assert_eq!(parse_cali("[mode0]\ncali_param0 = 62-80-3392-210-20\n"), None); // modes missing
         assert_eq!(parse_cali(&SAMPLE_CALI.replace("62-80-3392-210-20", "62-80-3392-210")), None); // 4 fields
         assert_eq!(parse_cali(&SAMPLE_CALI.replace("62-80-3392-210-20", "x-80-3392-210-20")), None);
-        assert_eq!(parse_cali(&SAMPLE_CALI.replace("133-90-3704-420-20", "133-90-3950-420-20")), None); // > 3912 mV
+        assert_eq!(parse_cali(&SAMPLE_CALI.replace("133-90-3704-420-20", "133-90-4100-420-20")), None); // > 3990 mV
         assert_eq!(parse_cali(&SAMPLE_CALI.replace("133-90-3704-420-20", "133-98-3704-420-20")), None); // >= backstop
         assert_eq!(parse_cali(&SAMPLE_CALI.replace("133-90", "50-90")), None); // power not rising
-        assert_eq!(load_envelope("/nonexistent/hashrate_cali.ini"), (NANO3S_ENVELOPE, false));
+        // No file: Canaan's rows stand in (and say so).
+        let (env, cali, from_file) = load_envelope_with_cali("/nonexistent/hashrate_cali.ini");
+        assert!(!from_file);
+        assert_eq!(cali, Some(canaan_cali_modes()));
+        assert_eq!(env, envelope_from_cali(&canaan_cali_modes()));
     }
 
     #[test]
@@ -1501,7 +1741,7 @@ mod tests {
         assert_eq!((e.balanced.temp_c, e.balanced.power_w), (90.0, 95.0));
         assert_eq!((e.max_hash.temp_c, e.max_hash.power_w), (90.0, 133.0));
         // Hard limits and tuner behavior come from the constants.
-        assert_eq!(e.max_voltage_mv, 3912);
+        assert_eq!(e.max_voltage_mv, 3990);
         assert_eq!(e.forbidden_voltages_mv, &[3600]);
         assert!(e.average_judgement);
         assert_eq!(e.best_point_margin_w, 3.0);
@@ -1656,7 +1896,7 @@ mod tests {
         for (p, want) in [
             (TuneProfile::Quiet, 65.0),
             (TuneProfile::Balanced, 88.0), // cap 90.0 - 2.0 = 88.0 (optimal 90C clamped by Balanced cap)
-            (TuneProfile::MaxHash, 90.0),  // optimal 90.0C (cap 92 - 2 = 90.0)
+            (TuneProfile::MaxHash, 88.0),  // Canaan High temp 90 C - 2 = 88.0
         ] {
             let mut o = AutoTune::new();
             o.enable(p);
