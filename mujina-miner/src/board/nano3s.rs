@@ -3777,6 +3777,20 @@ fn run_worker(
                     // seed and the current rail, so picking a row never
                     // drops a hashing chain to a bare seed that doesn't hash.
                     let fit_seed = !fields[5].is_empty();
+                    if fit_seed && !fields[0].is_empty() {
+                        // A Canaan row is a factory point: per-chip offsets
+                        // go back to 0 in hardware too, not only in
+                        // tuning.conf (test.12b left chip3 384 / chip7 408
+                        // under Factory High).
+                        reset_chip_tuning_to_zero(
+                            &mut auto_tuner,
+                            &mut chip_tuner,
+                            &mut chip_offset_mhz,
+                            &mut persisted_chip_offsets,
+                            &mut persisted_tuning,
+                            "Canaan row selected",
+                        );
+                    }
                     let cur_rail = rail_target().unwrap_or(canaan::RTOS_BRINGUP_MV);
                     let req_mv: Option<i32> = if fields[4].is_empty() {
                         None
