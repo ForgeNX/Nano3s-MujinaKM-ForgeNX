@@ -1861,8 +1861,8 @@ fn apply_auto_tune_directive_to_conf(cfg: &mut PersistedTuning, d: &auto_tune::A
 
 /// Persists and queues an `auto_tune:<choice|off|keep>[;fan=<C>][;chip=on|off]`
 /// loop (`profile`: `Some(None)` = off, `None` = keep). The worker applies
-/// the choice when it consumes the directive. Shares the single-slot control
-/// file with every other writer: space calls >= 5 s.
+/// the choice when it consumes the directive. Queued behind any other pending
+/// directive (the control file is a line queue).
 pub(crate) fn write_auto_tune_command(
     profile: Option<Option<TuneChoice>>,
     fan_target_c: Option<f32>,
@@ -1875,14 +1875,14 @@ pub(crate) fn write_auto_tune_command(
     {
         update_tuning_conf(|cfg| apply_auto_tune_directive_to_conf(cfg, &d));
     }
-    std::fs::write(MUJINA_CONTROL_FILE, line)
+    queue_control(&line)
 }
 
 /// Queues a `chip_offset:a,b,...` directive (per-chip clock offsets, MHz)
-/// and persists it. Shares the single-slot control file: space calls >= 5 s.
+/// and persists it. Queued behind any other pending directive.
 pub(crate) fn write_chip_offset_command(offset_mhz: [i16; CHIP_COUNT]) -> std::io::Result<()> {
     update_tuning_conf(|cfg| cfg.chip_offset_mhz = Some(offset_mhz));
-    std::fs::write(MUJINA_CONTROL_FILE, format!("chip_offset:{}", join_chip_offsets(&offset_mhz)))
+    queue_control(&format!("chip_offset:{}", join_chip_offsets(&offset_mhz)))
 }
 
 fn persist_autotune_level(level: f64) {
@@ -1925,7 +1925,7 @@ pub(crate) fn write_tuning_command(
         power_target_w.map(|w| w.to_string()).unwrap_or_default(),
         temp_target_c.map(|t| t.to_string()).unwrap_or_default(),
     ];
-    std::fs::write(MUJINA_CONTROL_FILE, format!("tune:{}", fields.join(",")))
+    queue_control(&format!("tune:{}", fields.join(",")))
 }
 
 /// Live-edits the power-target voltage loop -- see `POWER_TARGET_STEP_MV`'s
@@ -1944,7 +1944,7 @@ pub(crate) fn write_power_target_command(target_w: Option<f64>) -> std::io::Resu
             "power_target:off".to_string()
         }
     };
-    std::fs::write(MUJINA_CONTROL_FILE, body)
+    queue_control(&body)
 }
 
 /// Live-edits the temperature-target PLL frequency auto-throttle -- see
@@ -1964,7 +1964,7 @@ pub(crate) fn write_temp_target_command(target_c: Option<f64>) -> std::io::Resul
             "temp_target:off".to_string()
         }
     };
-    std::fs::write(MUJINA_CONTROL_FILE, body)
+    queue_control(&body)
 }
 
 /// Live-edits hashrate-mode autotune -- see `AUTOTUNE_LEVEL_STEP`'s doc
@@ -1985,7 +1985,7 @@ pub(crate) fn write_autotune_hashrate_command(target_ths: Option<f64>) -> std::i
             "autotune_hashrate:off".to_string()
         }
     };
-    std::fs::write(MUJINA_CONTROL_FILE, body)
+    queue_control(&body)
 }
 
 /// Live-edits the manual PSU capability override -- see
@@ -1999,7 +1999,7 @@ pub(crate) fn write_psu_override_command(override_max_w: Option<f64>) -> std::io
         Some(w) => format!("psu_override:{w}"),
         None => "psu_override:off".to_string(),
     };
-    std::fs::write(MUJINA_CONTROL_FILE, body)
+    queue_control(&body)
 }
 
 /// Live idle/resume, for a dashboard "Pause Mining" button. Writes
@@ -2008,7 +2008,7 @@ pub(crate) fn write_psu_override_command(override_max_w: Option<f64>) -> std::io
 /// `nano3s_ipc_pause()` before touching the harness; `resume` calls
 /// `resume_from_idle()` (re-power + settle).
 pub(crate) fn write_pause_command(pause: bool) -> std::io::Result<()> {
-    std::fs::write(MUJINA_CONTROL_FILE, if pause { "pause" } else { "resume" })
+    queue_control(if pause { "pause" } else { "resume" })
 }
 
 /// Live fan control, written to HARNESS_CONTROL_FILE (the C harness
@@ -2083,17 +2083,41 @@ pub(crate) fn read_fan_curve() -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Returns Some("pause"/"resume"/"tune:..."/...) and clears the file, or
-/// None if empty/unreadable. Read-then-truncate.
-fn read_and_clear_control_file() -> Option<String> {
-    let contents = std::fs::read_to_string(MUJINA_CONTROL_FILE).ok()?;
-    let cmd = contents.trim();
-    if cmd.is_empty() {
-        return None;
+/// Appends one directive line. The control file used to be single-slot
+/// (`fs::write`), so two writes inside one 200 ms poll lost the first: a
+/// mode change followed by a fan/PSU/target write never applied (test.11
+/// BUG A). Writers now append and the reader takes every line, in order.
+fn queue_control(line: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let line = line.trim();
+    if line.is_empty() {
+        return Ok(());
     }
-    let cmd = cmd.to_string();
-    let _ = std::fs::write(MUJINA_CONTROL_FILE, "");
-    Some(cmd)
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(MUJINA_CONTROL_FILE)?;
+    f.write_all(format!("{line}\n").as_bytes())
+}
+
+/// Lines taken from the control file but not yet handled.
+static CONTROL_QUEUE: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+
+/// Returns the next directive ("pause"/"resume"/"tune:..."/...), or None.
+/// The file is renamed before it is read, so a line appended meanwhile
+/// lands in a fresh file instead of being truncated away.
+fn read_and_clear_control_file() -> Option<String> {
+    let mut q = CONTROL_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if q.is_empty() {
+        let taking = format!("{MUJINA_CONTROL_FILE}.taking");
+        if std::fs::rename(MUJINA_CONTROL_FILE, &taking).is_ok() {
+            let contents = std::fs::read_to_string(&taking).unwrap_or_default();
+            let _ = std::fs::remove_file(&taking);
+            q.extend(split_control_lines(&contents));
+        }
+    }
+    q.pop_front()
+}
+
+fn split_control_lines(contents: &str) -> Vec<String> {
+    contents.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
 /// Status LED strip driven via the `/dev/ws2812` char device (see

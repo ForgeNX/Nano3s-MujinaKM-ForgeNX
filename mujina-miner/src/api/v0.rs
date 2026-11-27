@@ -696,7 +696,7 @@ async fn get_board_auto_tune(
 /// Enable (`quiet`/`efficient`/`balanced`/`max_hash`) or disable (`null`) the
 /// AutoTune. Enabling turns off power-target, temp-target and
 /// autotune-hashrate; enabling any of those, or a manual tune, turns it off.
-/// Shares the single-slot control file: space writes at least 5 s apart.
+/// Queued behind any other pending directive (the control file is a line queue).
 #[utoipa::path(
     patch,
     path = "/boards/{name}/auto-tune",
