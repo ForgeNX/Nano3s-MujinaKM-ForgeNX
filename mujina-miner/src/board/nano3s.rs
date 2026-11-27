@@ -2021,8 +2021,38 @@ pub(crate) fn write_fan_control_command(cmd: &str) -> std::io::Result<()> {
     std::fs::write(HARNESS_CONTROL_FILE, cmd)?;
     if let Some(ov) = auto_tune::parse_fan_control_override(cmd) {
         *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) = ov;
+        store_fan_mode(ov);
     }
     Ok(())
+}
+
+/// Fan mode survives a reboot (the harness itself starts in auto). Same
+/// file and format as the v5.2-based builds, so an existing setting is
+/// picked up: `mode=manual\nduty=85\n` or `mode=auto\n`.
+const FAN_MODE_CONF_PATH: &str = "/data/userconfig/fan_mode.conf";
+
+fn store_fan_mode(manual: Option<u8>) {
+    let body = match manual {
+        Some(d) => format!("mode=manual\nduty={d}\n"),
+        None => "mode=auto\n".to_string(),
+    };
+    if let Err(e) = atomic_write_file(std::path::Path::new(FAN_MODE_CONF_PATH), &body) {
+        eprintln!("[nano3s] fan mode not saved: {e}");
+    }
+}
+
+/// `Some(duty)` when the saved mode is manual.
+fn load_fan_mode() -> Option<u8> {
+    let text = std::fs::read_to_string(FAN_MODE_CONF_PATH).ok()?;
+    let (mut manual, mut duty) = (false, None);
+    for line in text.lines() {
+        match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+            Some(("mode", v)) => manual = v == "manual",
+            Some(("duty", v)) => duty = v.parse::<u8>().ok().filter(|d| *d <= 100),
+            _ => {}
+        }
+    }
+    if manual { duty } else { None }
 }
 
 fn sync_manual_fan_with_tuner(auto_tuner: &mut auto_tune::AutoTune) {
@@ -2506,6 +2536,24 @@ fn load_ui_theme() -> UiTheme {
 static UI_THEME: std::sync::LazyLock<std::sync::Mutex<UiTheme>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(load_ui_theme()));
 
+const DISPLAY_PAGE_CONF_PATH: &str = "/data/userconfig/display_page.conf";
+
+/// Puts the saved page back into /tmp/fb_page at startup. An unknown saved
+/// page (e.g. `chippy` from an older build) falls back to the default
+/// mujina-logo screen.
+fn restore_display_page() {
+    let Ok(text) = std::fs::read_to_string(DISPLAY_PAGE_CONF_PATH) else { return };
+    let saved = text
+        .lines()
+        .find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "page").map(|(_, v)| v.trim().to_string()))
+        .unwrap_or_default();
+    let page = if is_valid_page(&saved) { saved.as_str() } else { "mujina-logo" };
+    match atomic_write_file(std::path::Path::new(FB_PAGE_PATH), &format!("{page}\n")) {
+        Ok(()) => eprintln!("[nano3s] display: restored page {page}"),
+        Err(e) => eprintln!("[nano3s] display page not restored: {e}"),
+    }
+}
+
 fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
@@ -2546,6 +2594,10 @@ pub(crate) fn write_display_command(
         }
         atomic_write_file(std::path::Path::new(FB_PAGE_PATH), &format!("{p}\n"))
             .map_err(DisplayError::Io)?;
+        // /tmp/fb_page is tmpfs; keep the user's choice for the next boot.
+        if let Err(e) = atomic_write_file(std::path::Path::new(DISPLAY_PAGE_CONF_PATH), &format!("page={p}\n")) {
+            eprintln!("[nano3s] display page not saved: {e}");
+        }
     }
     let active_page = std::fs::read_to_string(FB_PAGE_PATH)
         .unwrap_or_else(|_| "mujina-logo".to_string())
@@ -3446,6 +3498,14 @@ fn run_worker(
         .then(|| new_chip_tuner(auto_tuner.choice(), chip_offset_mhz));
     let mut chip_base: Option<(u32, Option<i32>)> = None;
     let mut persisted_chip_offsets = chip_offset_mhz;
+    // Restore the saved fan mode and display page (test.12b came up at the
+    // harness's 45 % auto and the default page after every boot).
+    if let Some(d) = load_fan_mode() {
+        *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+        write_harness_control(&format!("fan:manual,{d}"));
+        eprintln!("[nano3s] fan: restored manual {d}% from {FAN_MODE_CONF_PATH}");
+    }
+    restore_display_page();
     if let Some(d) = *MANUAL_FAN_DUTY.lock().unwrap_or_else(|e| e.into_inner()) {
         let _ = auto_tuner.set_manual_fan(Some(d));
     }
