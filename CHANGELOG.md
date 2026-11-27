@@ -1,5 +1,15 @@
 # Changelog
 
+## v5.2.0-ixcanaan.3 (Unreleased, Avalon Nano 3S)
+- **Multi-pool**: IxTech PR #3 (`80b4a22`) on top of ixcanaan.2. Up to four
+  stratum pools, weighted 60 s slots on the single Nano 3S chain, failover
+  in list order, and `GET`/`PUT /api/v0/pools` applied live in-process.
+  `GET`/`PATCH /api/v0/pool` remain pool 1. Passwords are not returned.
+  An existing `pool.conf` migrates to pool 1 at 100%. The dashboard Pool
+  card links to the all-pools page.
+- Unchanged from ixcanaan.2: official A3197S PLL order, Canaan Low/Mid/High
+  rows, the 130 W factory ceiling, and the sound removal.
+
 ## v5.2.0-ixcanaan.2 (Unreleased, Avalon Nano 3S)
 - **130 W on the factory supply**: on the 140 W EPR contract (and with no PD
   reading) the continuous ceiling is now 130 W instead of IxTech's 80 %
