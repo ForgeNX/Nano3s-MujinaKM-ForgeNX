@@ -269,6 +269,17 @@ async fn serve_data(
         "pool_name": src.map(|s| s.name.clone()),
         "pool_url": src.and_then(|s| s.url.clone()),
         "difficulty": src.and_then(|s| s.difficulty).map(fmt_diff).unwrap_or_else(|| "—".into()),
+        "pools": m.sources.iter().map(|s| json!({
+            "name": s.name,
+            "url": s.url,
+            "difficulty": s.difficulty.map(fmt_diff),
+            "connected": s.connected,
+            "weight": s.weight,
+            "accepted": s.accepted,
+            "rejected": s.rejected,
+            "hashrate_10m": s.hashrate_10m,
+            "hashrate_1h": s.hashrate_1h,
+        })).collect::<Vec<_>>(),
     }))
 }
 

@@ -91,6 +91,27 @@ pub(crate) const FIT_REARM_FRACTION: f64 = 0.075;
 /// INA226 samples averaged for the FIT_POUT decision (except an immediate
 /// step-down when the latest reading is already over the cap).
 pub(crate) const FIT_POWER_SAMPLES: usize = 6;
+/// After a FIT move, wait this many fresh INA samples before the next
+/// down-step so the lagging mean cannot walk Mid through 3782 mV.
+pub(crate) const FIT_HOLDOFF_SAMPLES: usize = FIT_POWER_SAMPLES;
+
+/// High-row minimum commanded rail (mV). ixcanaan.4 held 3938 mV at 396 MHz
+/// and dropped chips; ixcanaan.5 floored only pll0 >= 396, so shedding
+/// 396->390 let FIT step to 3938. 384 MHz is the second 6 MHz shed step
+/// (396-12) and is still above Mid's maximum offset clock (302+50 = 352),
+/// so Mid can still settle near 3834 mV.
+pub(crate) const HIGH_MIN_RAIL_MV: i32 = 3964;
+/// pll0 at or above this uses [`HIGH_MIN_RAIL_MV`]. Covers High 396 and
+/// the first two shed steps (390, 384).
+pub(crate) const HIGH_FLOOR_MIN_PLL_MHZ: u32 = 384;
+pub(crate) const CLOCK_SHED_MIN_MHZ: u32 = ROW_MID.pll_mhz;
+pub(crate) const CLOCK_SHED_STEP_MHZ: u32 = AGING_STEP_MHZ;
+
+/// Descending pll0 thresholds: first match wins. Mid/Low stay on FIT_MIN_MV.
+pub(crate) const MIN_RAIL_TABLE: &[(u32, i32)] = &[
+    (HIGH_FLOOR_MIN_PLL_MHZ, HIGH_MIN_RAIL_MV),
+    (0, FIT_MIN_MV),
+];
 
 /// Rail limits on the DC-DC grid: the first grid point at or above VOL_MIN
 /// (3210) and VOL_MAX (3990).
@@ -196,6 +217,122 @@ pub(crate) fn fit_decision_power(latest: f64, window: &[f64], cap_w: f64, target
     }
 }
 
+/// Minimum commanded rail for domain-0 clock `pll0`.
+pub(crate) fn min_rail_mv_for_pll0(pll0: u32) -> i32 {
+    for &(mhz, mv) in MIN_RAIL_TABLE {
+        if pll0 >= mhz {
+            return mv;
+        }
+    }
+    FIT_MIN_MV
+}
+
+pub(crate) fn fit_in_holdoff(samples_since_step: usize, latest_w: f64, cap_w: f64) -> bool {
+    samples_since_step < FIT_HOLDOFF_SAMPLES && !(latest_w > cap_w)
+}
+
+pub(crate) fn shed_clock(pll0: u32) -> u32 {
+    pll0.saturating_sub(CLOCK_SHED_STEP_MHZ).max(CLOCK_SHED_MIN_MHZ)
+}
+
+pub(crate) fn restore_clock(pll0: u32, pll0_target: u32) -> u32 {
+    (pll0 + CLOCK_SHED_STEP_MHZ).min(pll0_target)
+}
+
+/// FIT (or the no-target 137 W safety trip) move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FitMove {
+    Hold,
+    Rail(i32),
+    Clock(u32),
+}
+
+/// One FIT decision that never breaks the clock's rail floor. If a down
+/// step would go below the floor, shed domain 0 instead (not below Mid
+/// 302). Restore clock under the re-arm band only after the rail is at
+/// the next clock's floor.
+pub(crate) fn fit_decide(
+    latest_w: f64,
+    window: &[f64],
+    target_w: f64,
+    cap_w: f64,
+    backed_off: &mut bool,
+    cur_mv: i32,
+    pll0: u32,
+    pll0_target: u32,
+    samples_since_step: usize,
+) -> FitMove {
+    if fit_in_holdoff(samples_since_step, latest_w, cap_w) {
+        return FitMove::Hold;
+    }
+    let decision_w = fit_decision_power(latest_w, window, cap_w, target_w);
+    let floor = min_rail_mv_for_pll0(pll0);
+    match fit_pout_step_capped(
+        decision_w,
+        target_w,
+        cap_w,
+        backed_off,
+        cur_mv,
+        FIT_MIN_MV,
+        FIT_MAX_MV,
+    ) {
+        Some(next) if next < cur_mv && next < floor => {
+            let shed = shed_clock(pll0);
+            if shed < pll0 {
+                FitMove::Clock(shed)
+            } else {
+                FitMove::Hold
+            }
+        }
+        Some(next) if next > cur_mv && pll0 < pll0_target => {
+            let want = (pll0 + CLOCK_SHED_STEP_MHZ).min(pll0_target);
+            let need = min_rail_mv_for_pll0(want);
+            if cur_mv < need {
+                FitMove::Rail(grid_step(cur_mv, 1).min(need).max(cur_mv))
+            } else {
+                FitMove::Clock(restore_clock(pll0, pll0_target))
+            }
+        }
+        Some(next) => FitMove::Rail(next),
+        None if pll0 < pll0_target => {
+            let want = (pll0 + CLOCK_SHED_STEP_MHZ).min(pll0_target);
+            let need = min_rail_mv_for_pll0(want);
+            let rearm = {
+                let capped = cap_w.is_finite() && target_w >= cap_w;
+                let goal = if capped { cap_w } else { target_w };
+                goal * (1.0 - FIT_REARM_FRACTION)
+            };
+            if decision_w < rearm {
+                if cur_mv < need {
+                    FitMove::Rail(grid_step(cur_mv, 1).min(need).max(cur_mv))
+                } else {
+                    FitMove::Clock(restore_clock(pll0, pll0_target))
+                }
+            } else {
+                FitMove::Hold
+            }
+        }
+        None => FitMove::Hold,
+    }
+}
+
+/// No-target (and power-target) 137 W-style trip: one 26 mV step down if
+/// it stays at or above the clock floor, otherwise shed domain 0.
+pub(crate) fn safety_trip_decide(power_w: f64, ceiling_w: f64, cur_mv: i32, pll0: u32) -> FitMove {
+    if !(power_w > ceiling_w) {
+        return FitMove::Hold;
+    }
+    let floor = min_rail_mv_for_pll0(pll0);
+    let next = grid_step(cur_mv, -1);
+    if next >= floor && next < cur_mv {
+        FitMove::Rail(next)
+    } else if pll0 > CLOCK_SHED_MIN_MHZ {
+        FitMove::Clock(shed_clock(pll0))
+    } else {
+        FitMove::Hold
+    }
+}
+
 /// Canaan's V/F line: seed voltage at `freq_mhz`, linear between rows and
 /// extended with the end slopes.
 pub(crate) fn canaan_vf_mv(rows: &[CanaanRow; 3], freq_mhz: f32) -> f32 {
@@ -238,25 +375,36 @@ pub(crate) fn decode_dcdc_code(code: u8) -> i32 {
 }
 
 /// Walks the rail to a requested value one grid step per
-/// [`RAIL_STEP_INTERVAL`], so no write is ever bigger than 26 mV and no two
-/// writes land in the same rtos_core pass.
+/// [`RAIL_STEP_INTERVAL`]. `cur` is the last *confirmed* applied value;
+/// `poll` never advances it. A failed or un-applied write must `nack`
+/// or `confirm` the readback so recorded state matches the rail.
 #[derive(Clone, Debug)]
 pub(crate) struct RailStepper {
-    /// Last value written (or read back at seed time).
+    /// Last confirmed applied value.
     cur: i32,
     target: i32,
+    inflight: Option<i32>,
+    sent_at: Option<Instant>,
     next_at: Option<Instant>,
 }
 
 impl RailStepper {
     pub(crate) fn new(seed_mv: i32) -> Self {
         let s = grid_snap(seed_mv);
-        Self { cur: s, target: s, next_at: None }
+        Self {
+            cur: s,
+            target: s,
+            inflight: None,
+            sent_at: None,
+            next_at: None,
+        }
     }
 
     /// Re-learns where the rail really is (startup, after a chain re-init).
     pub(crate) fn reseed(&mut self, mv: i32) {
         self.cur = grid_snap(mv);
+        self.inflight = None;
+        self.sent_at = None;
         self.next_at = None;
     }
 
@@ -277,13 +425,18 @@ impl RailStepper {
         self.target
     }
 
-    pub(crate) fn is_idle(&self) -> bool {
-        self.cur == self.target
+    pub(crate) fn inflight(&self) -> Option<i32> {
+        self.inflight
     }
 
-    /// The next single-step write to send, if one is due.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.cur == self.target && self.inflight.is_none()
+    }
+
+    /// Next single-step write, if one is due and nothing is in flight.
+    /// Does not advance `cur` — call [`confirm`] or [`nack`] after the write.
     pub(crate) fn poll(&mut self, now: Instant) -> Option<i32> {
-        if self.cur == self.target {
+        if self.inflight.is_some() || self.cur == self.target {
             return None;
         }
         if let Some(t) = self.next_at
@@ -296,9 +449,33 @@ impl RailStepper {
         if (dir > 0 && next > self.target) || (dir < 0 && next < self.target) {
             next = self.target;
         }
-        self.cur = next;
+        self.inflight = Some(next);
+        self.sent_at = Some(now);
         self.next_at = Some(now + RAIL_STEP_INTERVAL);
         Some(next)
+    }
+
+    /// The write was applied (or a DC-DC readback showed this value).
+    /// Syncs `cur` to the readback even if it differs from the request.
+    pub(crate) fn confirm(&mut self, applied_mv: i32, now: Instant) {
+        self.cur = grid_snap(applied_mv);
+        self.inflight = None;
+        self.sent_at = None;
+        self.next_at = Some(now + RAIL_STEP_INTERVAL);
+    }
+
+    /// The write failed or was never applied; keep `cur` and retry later.
+    pub(crate) fn nack(&mut self, now: Instant) {
+        self.inflight = None;
+        self.sent_at = None;
+        self.next_at = Some(now + RAIL_STEP_INTERVAL);
+    }
+
+    pub(crate) fn inflight_timed_out(&self, now: Instant, timeout: Duration) -> bool {
+        self.inflight.is_some()
+            && self
+                .sent_at
+                .is_some_and(|sent| now.saturating_duration_since(sent) >= timeout)
     }
 }
 
@@ -441,6 +618,7 @@ mod tests {
         for _ in 0..400 {
             if let Some(mv) = r.poll(now) {
                 writes.push((mv, now));
+                r.confirm(mv, now);
             }
             now += Duration::from_millis(200);
         }
@@ -455,8 +633,171 @@ mod tests {
             prev = *mv;
         }
         assert!(r.is_idle());
-        // Down again, and a 3600 request is nudged off the forbidden point.
         r.request(3600);
         assert_eq!(r.target(), 3574);
+    }
+
+    #[test]
+    fn rail_stepper_does_not_write_until_confirmed() {
+        let t0 = Instant::now();
+        let mut r = RailStepper::new(3496);
+        r.request(3834);
+        let first = r.poll(t0).expect("first step");
+        assert_eq!(first, 3522);
+        assert_eq!(r.current(), 3496);
+        assert!(r.poll(t0 + RAIL_STEP_INTERVAL).is_none(), "no second write while inflight");
+        r.confirm(first, t0 + RAIL_STEP_INTERVAL);
+        assert_eq!(r.current(), 3522);
+        assert_eq!(r.poll(t0 + RAIL_STEP_INTERVAL * 2), Some(3548));
+    }
+
+    #[test]
+    fn rail_stepper_nack_keeps_recorded_at_last_applied() {
+        let t0 = Instant::now();
+        let mut r = RailStepper::new(3496);
+        r.request(3548);
+        assert_eq!(r.poll(t0), Some(3522));
+        r.nack(t0);
+        assert_eq!(r.current(), 3496);
+        assert_eq!(r.poll(t0 + RAIL_STEP_INTERVAL), Some(3522));
+    }
+
+    #[test]
+    fn rail_stepper_confirm_syncs_to_readback() {
+        let t0 = Instant::now();
+        let mut r = RailStepper::new(3496);
+        r.request(3678);
+        assert_eq!(r.poll(t0), Some(3522));
+        // Readback jumped (coalesced apply); recorded state follows it.
+        r.confirm(3548, t0);
+        assert_eq!(r.current(), 3548);
+        assert_eq!(r.poll(t0 + RAIL_STEP_INTERVAL), Some(3574));
+    }
+
+    #[test]
+    fn boot_ramp_is_single_26mv_steps() {
+        let t0 = Instant::now();
+        let mut r = RailStepper::new(3496);
+        r.request(3834);
+        let mut writes = vec![];
+        let mut now = t0;
+        for _ in 0..80 {
+            if let Some(mv) = r.poll(now) {
+                writes.push(mv);
+                r.confirm(mv, now);
+            }
+            now += RAIL_STEP_INTERVAL;
+        }
+        assert_eq!(writes[0], 3522);
+        assert!(!writes.windows(2).any(|w| w[1] - w[0] > 52));
+        assert!(!writes.windows(2).any(|w| w == [3548, 3678] || w == [3496, 3548]));
+        assert_eq!(*writes.last().unwrap(), 3834);
+    }
+
+    #[test]
+    fn high_clock_has_a_3964_floor() {
+        assert_eq!(min_rail_mv_for_pll0(396), HIGH_MIN_RAIL_MV);
+        assert_eq!(min_rail_mv_for_pll0(390), HIGH_MIN_RAIL_MV);
+        assert_eq!(min_rail_mv_for_pll0(384), HIGH_MIN_RAIL_MV);
+        // Mid 302 (and Mid +50 = 352) must stay free to settle near 3834.
+        assert_eq!(min_rail_mv_for_pll0(352), FIT_MIN_MV);
+        assert_eq!(min_rail_mv_for_pll0(302), FIT_MIN_MV);
+        assert_eq!(min_rail_mv_for_pll0(174), FIT_MIN_MV);
+    }
+
+    #[test]
+    fn fit_decide_sheds_clock_instead_of_breaking_the_high_floor() {
+        let mut b = false;
+        // 396/3964 over the cap: shed, do not write 3938.
+        assert_eq!(
+            fit_decide(130.2, &[130.2], 130.0, 130.0, &mut b, 3964, 396, 396, 6),
+            FitMove::Clock(390)
+        );
+        // Already at 3990, over cap, floor 3964: rail down to 3964 is ok.
+        b = true;
+        assert_eq!(
+            fit_decide(130.6, &[130.6], 130.0, 130.0, &mut b, 3990, 396, 396, 6),
+            FitMove::Rail(3964)
+        );
+        // 390/3964 over cap: 390 is still floored at 3964, so shed to 384.
+        b = true;
+        assert_eq!(
+            fit_decide(130.3, &[130.3], 130.0, 130.0, &mut b, 3964, 390, 396, 6),
+            FitMove::Clock(384)
+        );
+        // 384/3964 over cap: still floored; shed toward Mid, not 3938.
+        b = true;
+        assert_eq!(
+            fit_decide(130.3, &[130.3], 130.0, 130.0, &mut b, 3964, 384, 396, 6),
+            FitMove::Clock(378)
+        );
+        // Mid 302 will not shed clock further; the rail may still step
+        // down because Mid's floor is FIT_MIN_MV, not 3964.
+        b = true;
+        assert_eq!(
+            fit_decide(130.3, &[130.3], 130.0, 130.0, &mut b, 3964, 302, 396, 6),
+            FitMove::Rail(3938)
+        );
+        // Under re-arm at 390/3964: raise nothing (already at floor of next clock), restore 396.
+        b = true;
+        assert_eq!(
+            fit_decide(118.0, &[118.0], 130.0, 130.0, &mut b, 3964, 390, 396, 6),
+            FitMove::Clock(396)
+        );
+        // At 3938/390, restore needs the rail at 3964 first.
+        b = true;
+        assert_eq!(
+            fit_decide(118.0, &[118.0], 130.0, 130.0, &mut b, 3938, 390, 396, 6),
+            FitMove::Rail(3964)
+        );
+    }
+
+    #[test]
+    fn mid_holdoff_prevents_average_lag_overshoot() {
+        let mut b = false;
+        // Just stepped; mean still looks high because of lagging samples.
+        assert_eq!(
+            fit_decide(94.0, &[97.0, 97.0, 97.0, 97.0, 97.0, 94.0], 95.0, 130.0, &mut b, 3860, 302, 302, 1),
+            FitMove::Hold
+        );
+        // After 6 fresh samples, a real over-target mean may step down.
+        assert_eq!(
+            fit_decide(96.5, &[96.5, 96.5, 96.5, 96.5, 96.5, 96.5], 95.0, 130.0, &mut b, 3860, 302, 302, 6),
+            FitMove::Rail(3834)
+        );
+        // Instant over-cap still steps immediately, even in hold-off.
+        b = false;
+        assert_eq!(
+            fit_decide(130.2, &[120.0], 130.0, 130.0, &mut b, 3964, 396, 396, 1),
+            FitMove::Clock(390)
+        );
+    }
+
+    #[test]
+    fn safety_trip_honors_the_high_floor_and_sheds() {
+        // Custom High, no power target, 137 W: do not write 3938.
+        assert_eq!(
+            safety_trip_decide(137.2, 137.0, 3964, 396),
+            FitMove::Clock(390)
+        );
+        assert_eq!(
+            safety_trip_decide(137.2, 137.0, 3964, 390),
+            FitMove::Clock(384)
+        );
+        // Mid is free to step down toward FIT_MIN_MV.
+        assert_eq!(
+            safety_trip_decide(137.2, 137.0, 3834, 302),
+            FitMove::Rail(3808)
+        );
+        // Under the ceiling: hold.
+        assert_eq!(
+            safety_trip_decide(120.0, 137.0, 3964, 396),
+            FitMove::Hold
+        );
+        // At High floor already and at Mid clock: hold (cannot shed or drop).
+        assert_eq!(
+            safety_trip_decide(137.2, 137.0, 3964, 302),
+            FitMove::Rail(3938) // Mid floor is FIT_MIN_MV, 3964-26=3938
+        );
     }
 }

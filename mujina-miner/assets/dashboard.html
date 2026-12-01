@@ -206,6 +206,11 @@
     .pool .val { color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-size: 15px; word-break: break-all; line-height: 1.35; }
     .poolmeta { display: flex; gap: 26px; margin-top: 12px; flex-wrap: wrap; }
     .poolmeta span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); opacity: .75; }
+    .poollist { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+    .poollist .prow-live { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; font-size:13px; line-height:1.35; }
+    .poollist .prow-live .purl { color:var(--lime); text-shadow:0 0 8px rgba(200,255,0,.3); word-break:break-all; }
+    .poollist .prow-live .pmeta { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--lime); opacity:.8; }
+    .poollist .prow-live .pdown { color:var(--mag); }
     .poolmeta b {
       display: block; font-family: 'Orbitron', sans-serif; font-weight: 700; font-size: 16px; margin-top: 2px;
       color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-variant-numeric: tabular-nums;
@@ -1384,8 +1389,9 @@
     <div class="card"><div class="label">Total Power</div><div class="val" id="fpower">—</div></div>
     <div class="card fan"><div class="label">Avg Fan</div><div class="val" id="ffan">—</div></div>
     <div class="card pool span2">
-      <div class="label">Pool</div>
+      <div class="label">Pools</div>
       <div class="val" id="poolval">—</div>
+      <div id="poolList" class="poollist"></div>
       <div class="poolmeta">
         <span>Shares<b id="shares">—</b></span>
         <span>Difficulty<b id="diff">—</b></span>
@@ -2249,6 +2255,41 @@ function drawHeroSparkline(series) {
   areaPath.setAttribute('d', dArea);
 }
 
+
+function poolHost(url) {
+  if (!url) return '';
+  return String(url).replace(/^stratum\+tcp:\/\//i,'').replace(/^stratum\+ssl:\/\//i,'');
+}
+function formatHs(hs) {
+  const n = Number(hs) || 0;
+  if (n >= 1e12) return (n/1e12).toFixed(2) + ' TH/s';
+  if (n >= 1e9) return (n/1e9).toFixed(2) + ' GH/s';
+  return '—';
+}
+function renderFleetPools(d) {
+  const list = Array.isArray(d.pools) && d.pools.length ? d.pools : null;
+  const host = $('poolList');
+  if (!list) {
+    $('poolval').textContent = d.pool_url || d.pool_name || '—';
+    if (host) host.innerHTML = '';
+    return;
+  }
+  $('poolval').textContent = list.length + ' pool' + (list.length===1?'':'s');
+  if (!host) return;
+  host.innerHTML = list.map((p, i) => {
+    const url = p.url || p.name || '—';
+    const st = p.connected ? 'connected' : 'down';
+    const stCls = p.connected ? '' : ' pdown';
+    const w = (p.weight != null) ? (' · ' + p.weight + '%') : '';
+    const acc = (p.accepted != null) ? p.accepted : '—';
+    const rej = (p.rejected != null) ? p.rejected : '—';
+    const hr = formatHs(p.hashrate_10m);
+    const diff = (p.difficulty != null && p.difficulty !== '') ? p.difficulty : '—';
+    return '<div class="prow-live"><span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + '</span>'
+      + '<span class="pmeta' + stCls + '">' + st + w + ' · ' + hr + ' · ' + acc + ' acc / ' + rej + ' rej · diff ' + diff + '</span></div>';
+  }).join('');
+}
+
 function renderFleet(d) {
   const f = d.fleet;
   $('fleetsub').textContent = f.boards_online + ' BOARD' + (f.boards_online === 1 ? '' : 'S') + ' REPORTING';
@@ -2264,7 +2305,7 @@ function renderFleet(d) {
   $('fboards').textContent = f.boards_online;
   $('fpower').innerHTML = fx(f.total_power_w, 'W', 1);
   $('ffan').innerHTML = (f.avg_fan_rpm != null) ? Math.round(f.avg_fan_rpm) + ' <small>RPM</small>' : '—';
-  $('poolval').textContent = d.pool_url || d.pool_name || '—';
+  renderFleetPools(d);
   $('shares').textContent = (d.shares != null) ? d.shares : '—';
   $('diff').textContent = (d.difficulty != null) ? d.difficulty : '—';
   $('bestdiff').textContent = (d.best_diff != null) ? d.best_diff : '—';

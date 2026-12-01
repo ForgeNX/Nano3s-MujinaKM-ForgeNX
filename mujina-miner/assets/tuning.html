@@ -447,81 +447,176 @@
     color: #aaaaaa !important;
     background: #000000 !important;
   }
-  .station-board {
-    background: linear-gradient(180deg, #0c1526 0%, #070b14 100%);
-    border: 1px solid var(--line);
-    border-top: 3px solid var(--cyan);
-    box-shadow: 0 -1px 18px rgba(0,240,255,.12);
-    padding: 0 0 12px;
-    margin-top: 8px;
+  /* --- Karpuz per-chip station + global tuning (scoped) --- */
+body.station-sample .wrap > .card:not(.kwrap),
+  body.station-sample .wrap > .sec:not(.k-sec) { display: none; }
+
+  /* Station layout — palette, type, cards, pills, and buttons inherit the page chrome. */
+  .card.kwrap { margin-top: 0; }
+  .k-head { padding: 0 0 10px; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+  .k-head .k-meta { flex:1 1 0; min-width:0; }
+  .k-title {
+    font-family: 'Orbitron', sans-serif; font-weight:700; font-size:14px;
+    letter-spacing:.14em; text-transform:uppercase; margin:0; color:var(--ink);
   }
-  .station-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-  .station-title { display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
-  .station-title h2 {
-    font-family:'Orbitron',sans-serif; font-weight:700; font-size:14px; letter-spacing:.16em;
-    margin:0; color:#fff; text-shadow:0 0 8px var(--cyan); text-transform:uppercase;
+  .k-meta { font-size:12px; color:var(--dim); margin-top:4px; line-height:1.45; }
+  .sample-flag {
+    font-family: 'Orbitron', sans-serif; font-size:9px; font-weight:700;
+    letter-spacing:.12em; text-transform:uppercase;
+    color:var(--amber); border:1px solid rgba(255,176,0,.45);
+    background: rgba(255,176,0,.08);
+    padding:3px 8px; border-radius:3px; white-space:nowrap; align-self:center;
   }
-  .station-title .meta { font-size:11px; color:var(--dim); letter-spacing:.12em; text-transform:uppercase; }
-  .pills { display:flex; flex-wrap:wrap; gap:6px; }
-  .stat-pill {
+  .k-note { margin:0 0 12px; font-size:12px; color:var(--dim); line-height:1.5; }
+  .k-pills { display:flex; flex-wrap:wrap; gap:6px; padding:0 0 12px; }
+  .k-pill {
     display:inline-flex; align-items:baseline; gap:7px;
-    background:#0a1120; border:1px solid var(--line); border-radius:999px;
-    padding:5px 10px; font-size:11px; color:var(--dim); letter-spacing:.06em;
+    background:var(--panel2); border:1px solid var(--line); border-radius:4px;
+    padding:5px 10px; font-size:11px; color:var(--dim);
   }
-  .stat-pill .k { text-transform:uppercase; letter-spacing:.08em; font-size:9px; }
-  .stat-pill .v { font-family:'Orbitron',sans-serif; font-weight:700; font-size:11px; color:var(--cyan); }
-  .stat-pill.warn .v { color:var(--amber); }
-  .stat-pill.bad .v { color:var(--red); }
-  .stat-pill.ok .v { color:var(--green); }
-  .chip-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; padding:12px 12px 4px; }
-  @media (max-width:1100px){ .chip-grid { grid-template-columns:repeat(2,1fr); } }
-  @media (max-width:720px){ .chip-grid { grid-template-columns:1fr; } }
-  .chip-wrap { display:flex; gap:8px; min-width:0; }
-  .stage {
-    flex:0 0 72px; background:#080c16; border:1px solid var(--line); padding:8px 7px;
-    display:flex; flex-direction:column; justify-content:center; gap:4px;
+  .k-pill .k { text-transform:uppercase; letter-spacing:.12em; font-size:9px; }
+  .k-pill .v {
+    font-family:'Orbitron', sans-serif; font-weight:700; font-size:12px;
+    color:var(--ink); font-variant-numeric:tabular-nums;
   }
-  .stage .sl { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); line-height:1.3; }
-  .stage .sv { font-family:'Orbitron',sans-serif; font-weight:700; font-size:11px; color:var(--ink); }
-  .stage .sm { font-size:10px; color:var(--cyan); }
-  .chip { flex:1 1 auto; min-width:0; background:#080d18; border:1px solid var(--line); padding:8px; }
-  .chip.unsaved { border-color:rgba(255,176,0,.55); box-shadow:0 0 12px rgba(255,176,0,.12); }
-  .chip.sick { border-color:rgba(255,56,96,.5); }
-  .chip-top { display:flex; align-items:flex-start; justify-content:space-between; gap:6px; margin-bottom:7px; }
-  .chip-id .num { font-family:'Orbitron',sans-serif; font-weight:700; font-size:13px; color:#fff; letter-spacing:.08em; }
-  .chip-id .addr { color:var(--dim); font-size:11px; margin-left:4px; }
-  .badge { display:inline-block; font-size:9px; letter-spacing:.12em; text-transform:uppercase; border-radius:3px; padding:2px 6px; margin-left:6px; }
-  .badge.saved { color:var(--green); border:1px solid rgba(27,255,156,.4); }
-  .badge.live { color:var(--amber); border:1px solid rgba(255,176,0,.5); background:rgba(255,176,0,.08); }
-  .active-f { text-align:right; font-size:10px; color:var(--dim); letter-spacing:.08em; text-transform:uppercase; line-height:1.3; }
-  .active-f b { display:block; font-family:'Orbitron',sans-serif; font-size:13px; color:var(--cyan); }
-  .tiles { display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px; }
-  .tile { background:#05070e; border:1px solid var(--line); padding:5px 6px; border-top:2px solid var(--cyan); min-width:0; }
-  .tile .tl { font-size:8px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .tile .tv { font-family:'Orbitron',sans-serif; font-weight:700; font-size:12px; color:var(--cyan); line-height:1.15; white-space:nowrap; }
-  .tile .ts { font-size:9px; color:var(--dim); margin-top:2px; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .tile.ok { border-top-color:var(--green); }
-  .tile.ok .tv { color:var(--green); }
-  .tile.warn { border-top-color:var(--amber); background:rgba(255,176,0,.06); }
-  .tile.warn .tv { color:var(--amber); }
-  .tile.bad { border-top-color:var(--red); background:rgba(255,56,96,.08); }
-  .tile.bad .tv { color:var(--red); }
-  .tgt { display:flex; align-items:center; gap:4px; margin-top:7px; }
-  .tgt .tlbl { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); }
-  .step {
-    background:#0a1120; border:1px solid var(--line); color:var(--cyan); cursor:pointer;
-    font-family:'Share Tech Mono',monospace; font-size:11px; padding:4px 6px; border-radius:3px; min-width:32px;
+  .k-pill.warn .v { color:var(--amber); }
+  .k-pill.bad .v { color:var(--red); }
+  .k-pill.ok .v { color:var(--green); }
+
+  .g-row { padding: 4px 0 10px; }
+  .g-row label, .g-rail label {
+    display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase;
+    color:var(--dim); margin-bottom:6px;
   }
-  .tgt input {
-    width:58px; background:#05070e; border:1px solid var(--line); color:var(--ink);
-    font-family:'Share Tech Mono',monospace; font-size:13px; padding:4px 5px; border-radius:3px; text-align:right;
+  .g-ctrl { display:flex; align-items:center; gap:10px; }
+  .g-ctrl input[type=range],
+  .k-tgt input[type=range] {
+    flex:1 1 auto; height:6px; appearance:none; -webkit-appearance:none;
+    background:var(--line); border-radius:99px; outline:none; min-width:0;
   }
-  .chip.unsaved .tgt input { border-color:rgba(255,176,0,.55); color:var(--amber); }
-  .unit { font-size:9px; color:var(--dim); }
-  .footer-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px 14px 4px; }
-  .unsaved-note { font-size:11px; color:var(--amber); letter-spacing:.06em; }
+  .g-ctrl input[type=range]::-webkit-slider-thumb,
+  .k-tgt input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; appearance:none; width:16px; height:16px; border-radius:50%;
+    background:var(--cyan); border:2px solid #fff; cursor:pointer;
+    box-shadow:0 0 0 4px rgba(0,240,255,.2);
+  }
+  .k-tgt input[type=range] { height:4px; }
+  .k-tgt input[type=range]::-webkit-slider-thumb { width:14px; height:14px; box-shadow:none; }
+  .g-ctrl input[type=number] {
+    width:84px; background:var(--panel2); border:1px solid var(--line); color:var(--ink);
+    font: inherit; font-size:13px; padding:8px 8px; border-radius:4px; text-align:right;
+  }
+  .g-ctrl input[type=number]:focus { outline:none; border-color:var(--cyan); }
+  .g-ctrl .g-unit { font-size:11px; color:var(--dim); min-width:28px; }
+  .g-row .hint, .g-rail .hint { margin: 6px 0 0; }
+  .g-rail {
+    margin: 4px 0 8px; padding: 12px 14px 10px;
+    background: var(--panel2); border:1px solid var(--line);
+  }
+  .g-acts { display:flex; gap:8px; justify-content:flex-end; align-items:center; padding:4px 0 4px; }
+  .unsaved-note { font-size:12px; color:var(--amber); }
+  .btn.warn { border-color: var(--amber); color: var(--amber); }
+  .btn.warn:hover { background: rgba(255,176,0,.1); box-shadow: 0 0 12px rgba(255,176,0,.25); color: var(--amber); }
+
+  .hm-row { display:flex; align-items:center; gap:8px; padding:0 0 10px; font-size:11px; color:var(--dim); letter-spacing:.08em; text-transform:uppercase; }
+  .hm-row button {
+    background:var(--panel2); border:1px solid var(--line); color:var(--ink);
+    font-family:'Share Tech Mono', monospace; font-size:11px; letter-spacing:.06em;
+    text-transform:uppercase; padding:4px 10px; border-radius:4px; cursor:pointer;
+  }
+  .hm-row button.on {
+    border-color:var(--cyan); color:var(--cyan);
+    background:rgba(0,240,255,.08); box-shadow:0 0 8px rgba(0,240,255,.25);
+  }
+
+  .k-string { display:flex; align-items:center; gap:0; padding:2px 8px 10px; }
+  .k-string i {
+    flex:1 1 auto; height:2px;
+    background:linear-gradient(90deg, transparent, var(--cyan), transparent);
+    display:block; opacity:.55;
+  }
+  .k-string b {
+    flex:0 0 9px; width:9px; height:9px; border-radius:50%;
+    background:var(--cyan); box-shadow:0 0 0 3px rgba(0,240,255,.18); display:block;
+  }
+  .k-chain { position:relative; padding: 4px 0 8px; }
+  .k-chain-row { display:grid; grid-template-columns:repeat(6,1fr); gap:10px 12px; position:relative; }
+  .k-chain-row + .k-chain-row { margin-top: 16px; }
+  @media (max-width:1100px){ .k-chain-row { grid-template-columns:repeat(3,1fr); } }
+  @media (max-width:720px){ .k-chain-row { grid-template-columns:repeat(2,1fr); } }
+  .k-chip {
+    position:relative; background:var(--panel2); border:1px solid var(--line);
+    padding:10px 10px 8px; min-width:0;
+    transition: border-color .15s, background .15s, box-shadow .15s;
+  }
+  .k-chip.unsaved { border-color: rgba(255,176,0,.7); }
+  .k-chip.sick { border-color: rgba(255,56,96,.7); }
+  .k-chip .cid { font-size:10px; color:var(--dim); letter-spacing:.04em; display:flex; justify-content:space-between; gap:6px; }
+  .k-chip .cid .nm {
+    color:var(--ink); font-family:'Orbitron', sans-serif; font-weight:700;
+    letter-spacing:.08em; text-transform:uppercase;
+  }
+  .k-chip .hero {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0 8px;
+  }
+  .k-chip .freq {
+    font-family:'Orbitron', sans-serif; font-weight:700; font-size:26px; line-height:1;
+    color:var(--cyan); text-shadow:0 0 8px rgba(0,240,255,.4); font-variant-numeric:tabular-nums;
+  }
+  .k-chip .freq small,
+  .k-chip .temp small {
+    display:block; font-family:'Share Tech Mono', monospace; font-size:9px; font-weight:400;
+    letter-spacing:.08em; text-transform:uppercase; color:var(--dim); text-shadow:none; margin-top:3px;
+  }
+  .k-chip .temp {
+    font-family:'Orbitron', sans-serif; font-weight:700; font-size:20px; line-height:1.1;
+    font-variant-numeric:tabular-nums; margin: 0 0 8px;
+  }
+  .k-chip .temp small { display:block; margin-left:0; margin-top:4px; }
+  .k-ring { width:54px; height:54px; flex:0 0 54px; position:relative; }
+  .k-ring svg { width:54px; height:54px; transform:rotate(-90deg); }
+  .k-ring .rval {
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-family:'Orbitron', sans-serif; font-weight:700; font-size:12px;
+  }
+  .sparks { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:8px; }
+  .spark { background:var(--panel); border:1px solid var(--line); padding:3px 4px 2px; }
+  .spark .sl { font-size:8px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  .spark svg { display:block; width:100%; height:22px; }
+  .k-tgt { display:flex; align-items:center; gap:3px; }
+  .k-tgt .step {
+    background:var(--panel); border:1px solid var(--line); color:var(--ink); cursor:pointer;
+    font-family:'Share Tech Mono', monospace; font-size:10px; padding:3px 5px; border-radius:4px; min-width:28px;
+  }
+  .k-tgt .step:hover { border-color:var(--cyan); color:var(--cyan); }
+  .k-chip .badge {
+    font-family:'Orbitron', sans-serif; font-size:8px; font-weight:700;
+    letter-spacing:.1em; text-transform:uppercase; border-radius:3px; padding:1px 5px;
+  }
+  .k-chip .badge.saved { color:var(--green); border:1px solid rgba(27,255,156,.35); }
+  .k-chip .badge.live { color:var(--amber); border:1px solid rgba(255,176,0,.5); }
+  .k-metrics {
+    display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:6px; margin:8px 0 2px;
+  }
+  .k-metrics div {
+    border:1px solid var(--line); border-radius:6px; padding:5px 6px;
+  }
+  .k-metrics span {
+    display:block; font-size:8px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim);
+  }
+  .k-metrics b { display:block; margin-top:2px; font-size:11px; color:var(--ink); font-weight:600; }
+  .fac-row { display:flex; flex-wrap:wrap; gap:10px; margin:8px 0 12px; }
+  .btn.fac {
+    flex:1 1 160px; display:flex; flex-direction:column; align-items:flex-start; gap:4px;
+    text-align:left; padding:12px 14px;
+  }
+  .btn.fac span { font-size:11px; letter-spacing:.04em; text-transform:none; opacity:.8; font-weight:400; }
+  .btn.fac.on, .btn.fac[aria-pressed="true"] {
+    border-color:var(--cyan); color:var(--cyan); box-shadow:0 0 0 1px var(--cyan);
+  }
+  .footer-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px 0 4px; }
   .acts { display:flex; gap:8px; margin-left:auto; }
-  .btn.warn { border-color:var(--amber); color:var(--amber); }
+
 </style>
 <script src="/auth.js"></script>
 </head>
@@ -544,6 +639,83 @@
     <a class="menubtn" href="/dashboard#display">Display</a>
     <a class="menubtn" href="/info">Info</a>
   </nav>
+
+  <div class="sec k-sec" id="factoryHeading">Factory presets<span class="sec-sub">Canaan Low / Mid / High rows · clock + power target · voltage is the FIT seed</span></div>
+  <div class="card kwrap" id="factoryTune">
+    <div class="k-head">
+      <div class="k-meta">Official Nano 3S rows. A preset sets the four PLL clocks and the power target; its voltage is only the starting seed. The rail then walks 26 mV every 5 s toward the target and never starts below the current rail. High stops at 130 W on the factory supply (Canaan's row is 133 W). Selecting a factory row also zeros per-chip frequency offsets.</div>
+    </div>
+    <div class="fac-row" id="factoryRow">
+      <button type="button" class="btn fac" data-preset="174,194,214,234" aria-pressed="false">Low<span>174–234 MHz · 62 W</span></button>
+      <button type="button" class="btn fac on" data-preset="302,322,342,362" aria-pressed="true">Mid<span>302–362 MHz · 95 W</span></button>
+      <button type="button" class="btn fac" data-preset="396,416,436,456" aria-pressed="false">High<span>396–456 MHz · 130 W</span></button>
+    </div>
+    <div class="g-acts">
+      <button class="btn pri" type="button" id="factoryApply">Apply preset</button>
+    </div>
+    <div class="msg" id="factoryMsg"></div>
+  </div>
+
+  <div class="sec k-sec" id="globalHeading">Global tuning<span class="sec-sub">custom mode · shared rail and domain-0 base · Canaan steps</span></div>
+  <div class="card kwrap" id="globalTune">
+    <div class="k-head">
+      <div class="k-meta">One rail for all 12 chips in series. Frequency below is the board base (PLL0); PLL1–3 stay +20 / +40 / +60 MHz. Per-chip targets are offsets from this base.</div>
+      <span class="sample-flag" id="stSampleFlag" hidden>Sample data</span>
+    </div>
+    <div class="g-row">
+      <label for="gtMhz">Base frequency</label>
+      <div class="g-ctrl">
+        <input type="range" id="gtMhz" min="174" max="516" step="1" value="302">
+        <input type="number" id="gtMhzNum" min="174" max="516" step="1" value="302">
+        <span class="g-unit">MHz</span>
+      </div>
+      <p class="hint">6 MHz steps from Low/Mid/High (174 / 302 / 396), 174–516 MHz. Mid’s official 302 is a legal base — it is not on the 174+6n line.</p>
+    </div>
+    <div class="g-rail" id="railStrip">
+      <label for="gtMv">Rail voltage (shared, 12 chips in series)</label>
+      <div class="g-ctrl">
+        <input type="range" id="gtMv" min="3200" max="3990" step="1" value="3834">
+        <input type="number" id="gtMvNum" min="3200" max="3990" step="1" value="3834">
+        <span class="g-unit">mV</span>
+      </div>
+      <p class="hint" id="gtMvHint">26 mV steps, 3210–3990 mV (3200 Low seed allowed). 3600 is forbidden. Commanded value — the DC-DC is write-only.</p>
+    </div>
+    <div class="g-acts">
+      <span class="unsaved-note" id="gtNote"></span>
+      <button class="btn" type="button" id="gtRevert">Revert</button>
+      <button class="btn pri" type="button" id="gtApply">Apply</button>
+    </div>
+    <div class="msg" id="gtMsg"></div>
+  </div>
+
+  <div class="sec k-sec">Per-chip frequency<span class="sec-sub">frequency only · 12 A3197S in series on the rail above · Apply is live, Save writes, Revert restores</span></div>
+  <div class="card kwrap" id="station">
+    <div class="k-head">
+      <div>
+        <h2 class="k-title">nano3s-0</h2>
+        <div class="k-meta" id="stMeta">A3197S · 12 chips in series on one rail · 4 PLL clocks per chip</div>
+      </div>
+    </div>
+    <div class="k-pills" id="stPills"></div>
+    <p class="k-note" id="stNoteLine">Only frequency is set per chip. Health combines effective vs expected (40%), temp headroom to 90 °C (30%), and SmartSpeed fail rate (30%).</p>
+    <div class="hm-row">Heatmap
+      <button type="button" data-hm="off" class="on">Off</button>
+      <button type="button" data-hm="temp">Temp</button>
+      <button type="button" data-hm="fail">Fail rate</button>
+    </div>
+    <div class="k-string" id="stRailBeads" aria-hidden="true"></div>
+    <div class="k-chain" id="stChips"></div>
+    <div class="footer-bar">
+      <div class="unsaved-note" id="stNote"></div>
+      <div class="acts">
+        <button class="btn" type="button" id="stRevert">Revert</button>
+        <button class="btn warn" type="button" id="stSave">Save</button>
+        <button class="btn pri" type="button" id="stApply">Apply</button>
+      </div>
+    </div>
+    <div class="msg" id="stMsg"></div>
+  </div>
+
 
   <div class="sec">USB-C PD Input<span class="sec-sub">what the connected PSU is actually delivering</span></div>
   <div class="card">
@@ -606,28 +778,6 @@
     <p class="hint" style="margin-top:14px">A true emergency (chip temp still reaching the active mode's real safety limit despite the thermostat) always forces 100% fan, bypassing this target.</p>
   </div>
 
-  <div class="sec">Per-chip tuning station<span class="sec-sub">live output, 90 °C limit · Apply is live, Save writes, Revert restores · same API a future auto-tuner will drive</span></div>
-  <div class="station-board" id="station">
-    <div class="station-head">
-      <div class="station-title">
-        <h2>nano3s-0</h2>
-        <div class="meta" id="stMeta">A3197S · 12 chips · 4 PLL domains · series stack</div>
-      </div>
-      <div class="pills" id="stPills">
-        <span class="stat-pill"><span class="k">Status</span><span class="v">waiting for data…</span></span>
-      </div>
-    </div>
-    <div class="chip-grid" id="stChips"></div>
-    <div class="footer-bar">
-      <div class="unsaved-note" id="stNote"></div>
-      <div class="acts">
-        <button class="btn" type="button" id="stRevert">Revert</button>
-        <button class="btn warn" type="button" id="stSave">Save</button>
-        <button class="btn pri" type="button" id="stApply">Apply</button>
-      </div>
-    </div>
-    <div class="msg" id="stMsg" style="padding:0 14px 8px"></div>
-  </div>
 
 </div>
 
@@ -714,7 +864,7 @@ async function loadAutotune() {
     $('atEnable').checked = d.enabled;
     syncAtEnableState();
     if (d.target_ths != null && document.activeElement !== $('atTarget')) $('atTarget').value = d.target_ths;
-    $('atLevel').textContent = d.level.toFixed(2);
+    $('atLevel').textContent = (d.level != null) ? Number(d.level).toFixed(2) : '—';
     $('atFreq').textContent = d.level_freq_mhz + ' MHz';
     $('atVolt').textContent = d.level_voltage_mv + ' mV';
     const pct = Math.max(0, Math.min(100, d.level * 100));
@@ -772,25 +922,155 @@ loadPsu();
 loadAutotune();
 setInterval(() => { loadConn(); loadPsu(); loadAutotune(); }, 5000);
 
+
 const TEMP_LIMIT = 90;
 const ST_POLL_MS = 3000;
+const F_MIN = 174, F_MAX = 516, F_STEP = 6; // 516 = last 6 MHz step ≤ 520
+const F_ROWS = [174, 302, 396]; // official Low/Mid/High bases; Mid 302 is not on the 174+6n grid
+const MV_MIN_SEED = 3200, MV_GRID_MIN = 3210, MV_MAX = 3990, MV_FORBID = 3600, MV_STEP = 26, MV_REF = 3600;
+const PLL_SPACING = [0, 20, 40, 60];
 let ST_LAST = null;
-let ST_LOCAL = {}; // chip index -> pending target MHz
+let ST_LOCAL = {};
 let ST_FOCUS_ID = null;
+let ST_HM = 'off';
+let GT_SAVED = { mhz: 302, mv: 3834 };
+let GT_APPLIED = { mhz: 302, mv: 3834 };
+let GT_LOCAL = { mhz: 302, mv: 3834 };
 
-function stCls(kind, v) {
-  if (kind === 'eff') return v >= 90 ? 'ok' : v >= 70 ? 'warn' : 'bad';
-  if (kind === 'hw')  return v < 5 ? 'ok' : v < 15 ? 'warn' : 'bad';
-  if (kind === 'tmp') return v >= 20 ? 'ok' : v >= 10 ? 'warn' : 'bad';
-  if (kind === 'nr')  return v >= 95 ? 'ok' : v >= 80 ? 'warn' : 'bad';
-  return '';
+function isSample() {
+  return /(?:^|[?&])sample=1(?:&|$)/.test(location.search + (location.hash || '').replace('#', '&'));
 }
+
+function legalMvList() {
+  const pts = [MV_MIN_SEED];
+  for (let v = MV_GRID_MIN; v <= MV_MAX; v += MV_STEP) {
+    if (v !== MV_FORBID) pts.push(v);
+  }
+  // 3210 may not equal MV_REF + n*26 walk from 3210 if 3210 isn't on grid.
+  // Build strictly from the official 3600 ± n*26 grid.
+  const grid = [MV_MIN_SEED];
+  for (let n = -20; n <= 20; n++) {
+    const v = MV_REF + n * MV_STEP;
+    if (v >= MV_GRID_MIN && v <= MV_MAX && v !== MV_FORBID) grid.push(v);
+  }
+  return Array.from(new Set(grid)).sort((a,b)=>a-b);
+}
+const MV_LEGAL = legalMvList();
+
+function snapMv(mv) {
+  const x = Number(mv);
+  if (!Number.isFinite(x)) return GT_APPLIED.mv;
+  return MV_LEGAL.reduce((best, p) => Math.abs(p - x) < Math.abs(best - x) ? p : best);
+}
+function legalMhzList() {
+  const s = new Set();
+  F_ROWS.forEach(base => {
+    for (let f = base; f <= F_MAX; f += F_STEP) { if (f >= F_MIN) s.add(f); }
+    for (let f = base - F_STEP; f >= F_MIN; f -= F_STEP) s.add(f);
+  });
+  return Array.from(s).sort((a,b)=>a-b);
+}
+const MHZ_LEGAL = legalMhzList();
+function snapMhz(f) {
+  const x = Number(f);
+  if (!Number.isFinite(x)) return GT_APPLIED.mhz;
+  const c = Math.max(F_MIN, Math.min(F_MAX, x));
+  return MHZ_LEGAL.reduce((best, p) => Math.abs(p - c) < Math.abs(best - c) ? p : best);
+}
+function domains(base) {
+  return PLL_SPACING.map(s => base + s);
+}
+
 function stFmt(n) { return Number(n).toLocaleString('en-US'); }
 function stThs(ghs) { return (Number(ghs) / 1000).toFixed(3); }
-
 function stTargetOf(c) {
   if (ST_LOCAL[c.index] != null) return ST_LOCAL[c.index];
   return c.applied_mhz || c.target_mhz || c.active_mhz || 0;
+}
+function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+
+// Health 0–100: effective/expected 40%, headroom to 90 °C (full at ≤40 °C) 30%,
+// SmartSpeed fail rate (0% = full, 10% or more = 0) 30%.
+function healthOf(c) {
+  const theo = c.theo_ghs || 0;
+  const eff = c.eff_ghs || 0;
+  const effP = theo > 0 ? clamp01(eff / theo) : 0;
+  const head = c.temp_headroom_c != null ? c.temp_headroom_c : (TEMP_LIMIT - (c.temp_c || 0));
+  const tempP = clamp01(head / (TEMP_LIMIT - 40));
+  const fail = c.hw_rate_pct || 0;
+  const hwP = clamp01(1 - fail / 10);
+  const score = 100 * (0.4 * effP + 0.3 * tempP + 0.3 * hwP);
+  return { score, effP, tempP, hwP, head, fail, effPct: effP * 100 };
+}
+function healthColor(score) {
+  if (score >= 80) return 'var(--green)';
+  if (score >= 60) return 'var(--amber)';
+  return 'var(--red)';
+}
+function tempColor(c) {
+  const t = Number(c.temp_c) || 0;
+  const head = c.temp_headroom_c != null ? c.temp_headroom_c : (TEMP_LIMIT - t);
+  if (head <= 10) return 'var(--red)';
+  if (head <= 25) return 'var(--amber)';
+  return 'var(--green)';
+}
+
+function sparkSVG(vals, color) {
+  const w = 80, h = 22, p = 1;
+  if (!vals || vals.length < 2) {
+    return '<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"></svg>';
+  }
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = (hi - lo) || 1;
+  const pts = vals.map((v,i) => {
+    const x = p + (i / (vals.length - 1)) * (w - 2*p);
+    const y = h - p - ((v - lo) / span) * (h - 2*p);
+    return x.toFixed(1)+','+y.toFixed(1);
+  }).join(' ');
+  return '<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><polyline fill="none" stroke="'+color+'" stroke-width="1.5" points="'+pts+'"/></svg>';
+}
+
+function ringSVG(score, color) {
+  const r = 20, c = 2 * Math.PI * r;
+  const dash = c * clamp01(score / 100);
+  return '<svg viewBox="0 0 54 54" aria-hidden="true">'
+    + '<circle cx="27" cy="27" r="'+r+'" fill="none" stroke="#14243a" stroke-width="5"/>'
+    + '<circle cx="27" cy="27" r="'+r+'" fill="none" stroke="'+color+'" stroke-width="5" stroke-linecap="round" stroke-dasharray="'+dash.toFixed(2)+' '+(c-dash).toFixed(2)+'"/>'
+    + '</svg>';
+}
+
+function hmColor(c) {
+  if (ST_HM === 'temp') {
+    const t = c.temp_c || 0;
+    const p = clamp01((t - 40) / (TEMP_LIMIT - 40));
+    // cool cyan → hot magenta
+    const r = Math.round(0 + p * 255), g = Math.round(200 - p * 180), b = Math.round(255 - p * 80);
+    return 'rgba('+r+','+g+','+b+',0.22)';
+  }
+  if (ST_HM === 'fail') {
+    const p = clamp01((c.hw_rate_pct || 0) / 8);
+    const r = Math.round(20 + p * 235), g = Math.round(40 + (1-p) * 80), b = Math.round(80 + (1-p) * 40);
+    return 'rgba('+r+','+g+','+b+',0.28)';
+  }
+  return '';
+}
+
+function syncGlobalInputs() {
+  const mhz = snapMhz(GT_LOCAL.mhz);
+  const mv = snapMv(GT_LOCAL.mv);
+  GT_LOCAL = { mhz, mv };
+  const mhzEl = $('gtMhz'), mhzN = $('gtMhzNum'), mvEl = $('gtMv'), mvN = $('gtMvNum');
+  if (mhzEl) mhzEl.value = mhz;
+  if (mhzN) mhzN.value = mhz;
+  if (mvEl) mvEl.value = mv;
+  if (mvN) mvN.value = mv;
+  const dirty = mhz !== GT_APPLIED.mhz || mv !== GT_APPLIED.mv;
+  if ($('gtNote')) $('gtNote').textContent = dirty ? 'Unapplied global change — Apply sends a custom-mode command (live; the firmware also writes tuning.conf). Revert restores the last confirmed values.' : '';
+}
+
+function setGlobalFrom(src) {
+  GT_LOCAL = { mhz: snapMhz(src.mhz), mv: snapMv(src.mv) };
+  syncGlobalInputs();
 }
 
 function renderStation(d) {
@@ -800,91 +1080,117 @@ function renderStation(d) {
   const theo = chips.reduce((s,c)=>s+(c.theo_ghs||0),0);
   const tmax = (d.temp_max_c != null && d.temp_max_c > 0) ? d.temp_max_c : chips.reduce((m,c)=>Math.max(m, c.temp_c||0), 0);
   const tavg = (d.temp_avg_c != null && d.temp_avg_c > 0) ? d.temp_avg_c : (chips.length ? chips.reduce((s,c)=>s+(c.temp_c||0),0)/chips.length : 0);
-  const hw = (d.hw_count != null) ? d.hw_count : chips.reduce((s,c)=>s+(c.hw_count||0),0);
   const nonces = (d.nonces != null) ? d.nonces : chips.reduce((s,c)=>s+(c.nonce_data||0),0);
   const hwRate = (d.hw_rate_pct != null) ? d.hw_rate_pct : (chips.length ? (chips.reduce((s,c)=>s+(c.hw_rate_pct||0),0)/chips.length) : 0);
-  const pll = (d.pll_freq_commanded || []).filter(f=>f).map((f,i)=>'PLL'+i+' '+f+' MHz').join(' · ');
-  const railMv = d.voltage_mv_commanded || 0;
-  $('stMeta').textContent = 'A3197S · ' + chips.length + ' chips · 4 PLL domains · series stack'
-    + (d.base_mhz ? ' · base ' + d.base_mhz + ' MHz' : '')
-    + (railMv ? ' · rail ' + (railMv/1000).toFixed(3) + ' V (' + railMv + ' mV)' : '');
-  const pill = (k,v,cls) => '<span class="stat-pill '+(cls||'')+'"><span class="k">'+k+'</span><span class="v">'+v+'</span></span>';
-  const railLbl = railMv ? ((railMv/1000).toFixed(3)+' V · '+railMv+' mV') : '—';
+  const pllArr = (d.pll_freq_commanded || []).filter(f => f);
+  const n = chips.length || 12;
+  if ($('stMeta')) {
+    $('stMeta').textContent = 'A3197S · ' + n + ' chips in series on one rail · 4 PLL clocks per chip'
+      + (d.base_mhz ? ' · domain 0 base ' + d.base_mhz + ' MHz' : '');
+  }
+  const pill = (k,v,cls) => '<span class="k-pill '+(cls||'')+'"><span class="k">'+k+'</span><span class="v">'+v+'</span></span>';
   const pw = (d.power_w != null && d.power_w > 0) ? (d.power_w.toFixed(1)+' W') : '—';
   const jth = (d.efficiency_jth != null && d.efficiency_jth > 0) ? (d.efficiency_jth.toFixed(1)+' J/TH') : '—';
-  $('stPills').innerHTML = [
-    pill('Chip temp', tmax.toFixed(1)+' °C', tmax>=80?'bad':tmax>=70?'warn':''),
-    pill('Avg chip temp', (tavg||0).toFixed(1)+' °C'),
-    pill('Effective', stThs(eff)+' TH/s', theo>0 && eff/theo>=0.9 ? 'ok' : ''),
-    pill('Theo', stThs(theo)+' TH/s'),
-    pill('Board voltage', railLbl),
-    pill('Power', pw),
-    pill('Efficiency', jth),
-    pill('HW errors', stFmt(hw)+' · '+hwRate.toFixed(1)+'%', hwRate>=15?'bad':hwRate>=5?'warn':'ok'),
-    pill('Nonces', stFmt(nonces)),
-    pill('Temp limit', TEMP_LIMIT+' °C'),
-    pll ? pill('PLL', pll) : ''
-  ].join('');
+  const pll = pllArr.map((f,i)=>'PLL'+i+': '+f).join(' · ');
+  if ($('stPills')) {
+    $('stPills').innerHTML = [
+      pill('Effective', stThs(eff)+' TH/s', theo>0 && eff/theo>=0.9 ? 'ok' : ''),
+      pill('Expected', stThs(theo)+' TH/s'),
+      pill('Power', pw),
+      pill('Efficiency', jth),
+      pill('Chip temp', tmax.toFixed(1)+' °C', tmax>=80?'bad':tmax>=70?'warn':''),
+      pill('Avg chip temp', (tavg||0).toFixed(1)+' °C'),
+      pill('Fail rate', hwRate.toFixed(1)+'%', hwRate>=15?'bad':hwRate>=5?'warn':'ok'),
+      pill('Nonce replies', stFmt(nonces)),
+      pll ? pill('PLL clocks', pll+' MHz') : '',
+      pill('Temp cap', TEMP_LIMIT+' °C')
+    ].join('');
+  }
+  if ($('stRailBeads')) {
+    const beads = chips.map(c => '<b title="#'+c.index+'" style="'+(hmColor(c)?'background:transparent;box-shadow:0 0 0 3px '+hmColor(c):'')+'"></b>').join('<i></i>');
+    $('stRailBeads').innerHTML = '<i></i>'+beads+'<i></i>';
+  }
 
-  $('stChips').innerHTML = chips.map(c => {
-      const theoC = c.theo_ghs || 0;
-      const effC = c.eff_ghs || 0;
-      const pct = theoC>0 ? (effC/theoC)*100 : 0;
-      const loss = 100-pct;
-      const head = c.temp_headroom_c != null ? c.temp_headroom_c : (TEMP_LIMIT - c.temp_c);
-      const used = TEMP_LIMIT>0 ? (c.temp_c/TEMP_LIMIT)*100 : 0;
-      const tgt = stTargetOf(c);
-      const localDirty = ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz;
-      const unsaved = localDirty || !!c.dirty;
-      const sick = pct < 70 || (c.hw_rate_pct||0) >= 15;
-      const badge = unsaved ? '<span class="badge live">Live (Unsaved)</span>' : '<span class="badge saved">Saved</span>';
-      const nr = c.nonce_ratio_pct;
-      return '<div class="chip-wrap"><div class="stage">'
-        + '<div class="sl">Series stage</div><div class="sv">#'+(c.series_stage|| (c.index+1))+'</div>'
-        + '<div class="sm">~'+Math.round(c.volt_mv||0)+' mV</div><div class="sl">PLL 0–3</div></div>'
-        + '<div class="chip'+(unsaved?' unsaved':'')+(sick?' sick':'')+'">'
-        + '<div class="chip-top"><div class="chip-id"><span class="num">#'+c.index+'</span><span class="addr">'+(c.addr||('0x'+c.index.toString(16).toUpperCase().padStart(2,'0')))+'</span>'+badge+'</div>'
-        + '<div class="active-f">Active freq<b>'+(c.active_mhz||0)+' MHz</b></div></div>'
-        + '<div class="tiles">'
-        + '<div class="tile"><div class="tl">Expected TH/s</div><div class="tv">'+stThs(theoC)+'</div><div class="ts">'+stThs(effC)+' eff / '+stThs(theoC)+' theo</div></div>'
-        + '<div class="tile '+stCls('eff',pct)+'"><div class="tl">Effective TH/s</div><div class="tv">'+stThs(effC)+'</div><div class="ts">'+pct.toFixed(0)+'% eff · '+(loss>=0?'−':'+')+Math.abs(loss).toFixed(0)+'% loss</div></div>'
-        + '<div class="tile '+stCls('tmp',head)+'"><div class="tl">Temp</div><div class="tv">'+(c.temp_c||0).toFixed(1)+'&nbsp;°C</div><div class="ts">+'+head.toFixed(0)+'&nbsp;°C headroom · '+used.toFixed(0)+'%</div></div>'
-        + '<div class="tile '+stCls('hw',c.hw_1m_rate_pct||0)+'"><div class="tl">1m HW</div><div class="tv">+'+(c.hw_1m_count||0)+'</div><div class="ts">'+(c.hw_1m_rate_pct||0).toFixed(1)+'%</div></div>'
-        + '<div class="tile '+stCls('hw',c.hw_rate_pct||0)+'"><div class="tl">HW Errors</div><div class="tv">'+stFmt(c.hw_count||0)+'</div><div class="ts">HW rate '+(c.hw_rate_pct||0).toFixed(1)+'%</div></div>'
-        + '<div class="tile '+stCls('nr',nr||0)+'"><div class="tl">Valid Nonces</div><div class="tv">'+stFmt(c.nonce_data||0)+'</div><div class="ts">nonce ratio '+(nr!=null?nr.toFixed(1)+'%':'—')+'</div></div>'
-        + '</div>'
-        + '<div class="tgt"><span class="tlbl">Target Freq</span>'
-        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-25">−25</button>'
-        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-5">−5</button>'
-        + '<input type="number" id="stTgt'+c.index+'" min="174" max="520" step="1" value="'+tgt+'">'
-        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="5">+5</button>'
-        + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="25">+25</button>'
-        + '<span class="unit">MHz</span></div></div></div>';
-    }).join('');
-    $('stChips').querySelectorAll('.step').forEach(b => b.addEventListener('click', () => {
+
+  // Sync global sliders from telemetry when the user is not mid-edit
+  if (d.base_mhz && !gtDirty()) {
+    GT_APPLIED.mhz = snapMhz(d.base_mhz);
+    GT_LOCAL.mhz = GT_APPLIED.mhz;
+  }
+  if (d.voltage_mv_commanded && !gtDirty()) {
+    GT_APPLIED.mv = snapMv(d.voltage_mv_commanded);
+    GT_LOCAL.mv = GT_APPLIED.mv;
+  }
+  if (d.base_mhz && GT_SAVED.mhz == null) GT_SAVED = { ...GT_APPLIED };
+  syncGlobalInputs();
+
+  const row0 = chips.filter((_,i)=>i<6);
+  const row1 = chips.filter((_,i)=>i>=6);
+  function chipHTML(c) {
+    const h = healthOf(c);
+    const color = healthColor(h.score);
+    const tgt = stTargetOf(c);
+    const localDirty = ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz;
+    const unsaved = localDirty || !!c.dirty;
+    const sick = h.score < 55;
+    const badge = unsaved ? '<span class="badge live">Live</span>' : '<span class="badge saved">Saved</span>';
+    const stage = c.series_stage || (c.index + 1);
+    const addr = c.addr || ('0x'+c.index.toString(16).toUpperCase().padStart(2,'0'));
+    const bg = hmColor(c);
+    const hashSpark = c.hash_spark || c.hashrate_spark;
+    const failSpark = c.fail_spark || c.fail_rate_spark;
+    const effPct = (h.effPct != null && isFinite(h.effPct)) ? h.effPct.toFixed(0)+'%' : '—';
+    return '<div class="k-chip'+(unsaved?' unsaved':'')+(sick?' sick':'')+'" data-chip="'+c.index+'" style="'+(bg?'background:'+bg:'')+'">'
+      + '<div class="cid"><span><span class="nm">#'+c.index+'</span> '+addr+' · Stage #'+stage+'</span>'+badge+'</div>'
+      + '<div class="hero"><div class="freq">'+((ST_LOCAL[c.index]!=null?tgt:(c.active_mhz||tgt)))+'<small>'+(ST_LOCAL[c.index]!=null?'Target PLL0, MHz':'Active PLL0, MHz')+'</small></div>'
+      + '<div class="k-ring" title="Health '+h.score.toFixed(0)+'">'+ringSVG(h.score, color)+'<div class="rval" style="color:'+color+'">'+h.score.toFixed(0)+'</div></div></div>'
+      + '<div class="temp" style="color:'+tempColor(c)+'">'+(c.temp_c||0).toFixed(1)+' °C<small>Chip temp · '+h.head.toFixed(0)+' °C to cap</small></div>'
+      + '<div class="k-metrics">'
+      + '<div><span>Expected</span><b>'+stThs(c.theo_ghs||0)+' TH/s</b></div>'
+      + '<div><span>Effective</span><b>'+stThs(c.eff_ghs||0)+' TH/s · '+effPct+'</b></div>'
+      + '<div><span>Fail rate</span><b>'+(c.hw_rate_pct||0).toFixed(1)+'%</b></div>'
+      + '</div>'
+      + '<div class="sparks"><div class="spark"><div class="sl">Hashrate · 5 min</div>'+sparkSVG(hashSpark, 'var(--cyan)')+'</div>'
+      + '<div class="spark"><div class="sl">Fail rate · 5 min</div>'+sparkSVG(failSpark, 'var(--mag)')+'</div></div>'
+      + '<div class="k-tgt">'
+      + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-25">−25</button>'
+      + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-5">−5</button>'
+      + '<input type="range" id="stTgt'+c.index+'" min="'+F_MIN+'" max="'+F_MAX+'" step="1" value="'+tgt+'">'
+      + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="5">+5</button>'
+      + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="25">+25</button>'
+      + '</div></div>';
+  }
+  const host = $('stChips');
+  if (host) {
+    host.innerHTML = '<div class="k-chain-row">'+(row0.map(chipHTML).join(''))+'</div>'
+      + '<div class="k-chain-row">'+(row1.map(chipHTML).join(''))+'</div>';
+    host.querySelectorAll('.step').forEach(b => b.addEventListener('click', () => {
       const i = +b.dataset.chip, dlt = +b.dataset.delta;
-      const inp = $('stTgt'+i);
-      const cur = parseInt(inp.value,10) || 0;
-      const next = Math.max(174, Math.min(520, cur + dlt));
-      inp.value = next;
+      const cur = stTargetOf(ST_LAST.chips.find(c => c.index === i) || {index:i});
+      const next = snapMhz(cur + dlt);
       ST_LOCAL[i] = next;
       renderStation(ST_LAST);
     }));
-    $('stChips').querySelectorAll('input[id^="stTgt"]').forEach(inp => {
-      inp.addEventListener('focus', () => { ST_FOCUS_ID = inp.id; });
-      inp.addEventListener('blur', () => { ST_FOCUS_ID = null; });
+    host.querySelectorAll('input[type=range][id^="stTgt"]').forEach(inp => {
       inp.addEventListener('input', () => {
         const i = +inp.id.replace('stTgt','');
-        const v = parseInt(inp.value,10);
-        if (Number.isFinite(v)) ST_LOCAL[i] = v;
+        ST_LOCAL[i] = snapMhz(+inp.value);
+        const freq = inp.closest('.k-chip')?.querySelector('.freq');
+        if (freq) freq.childNodes[0].textContent = String(ST_LOCAL[i]);
+      });
+      inp.addEventListener('change', () => {
+        const i = +inp.id.replace('stTgt','');
+        ST_LOCAL[i] = snapMhz(+inp.value);
+        renderStation(ST_LAST);
       });
     });
-    if (ST_FOCUS_ID) {
-      const el = $(ST_FOCUS_ID);
-      if (el) { el.focus(); el.selectionStart = el.selectionEnd = el.value.length; }
-    }
+  }
   const dirtyN = chips.filter(c => (ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz) || c.dirty).length;
-  $('stNote').textContent = dirtyN ? (dirtyN + ' chip'+(dirtyN>1?'s':'')+' unsaved — Apply is live, Save writes, Revert restores the last saved targets') : '';
+  if ($('stNote')) $('stNote').textContent = dirtyN ? (dirtyN + ' chip'+(dirtyN>1?'s':'')+' unsaved — Apply is live, Save writes, Revert restores the last saved targets') : '';
+}
+
+function gtDirty() {
+  return GT_LOCAL.mhz !== GT_APPLIED.mhz || GT_LOCAL.mv !== GT_APPLIED.mv;
 }
 
 async function loadStation() {
@@ -892,7 +1198,19 @@ async function loadStation() {
     const r = await fetch('/api/v0/boards/nano3s-0/chip-targets');
     if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
     const d = await r.json();
+    if (GT_SAVED.mhz == null || (GT_SAVED.mhz === 302 && GT_SAVED.mv === 3834 && d.base_mhz)) {
+      // first fill of the revert snapshot from the board
+      if (!gtDirty() && ST_LAST == null) {
+        GT_SAVED = { mhz: snapMhz(d.base_mhz || 302), mv: snapMv(d.voltage_mv_commanded || 3834) };
+        GT_APPLIED = { ...GT_SAVED };
+        GT_LOCAL = { ...GT_SAVED };
+      }
+    }
     renderStation(d);
+    if ($('stSampleFlag') && isSample()) {
+      $('stSampleFlag').hidden = false;
+      document.body.classList.add('station-sample');
+    }
     if ($('connDot')) { $('connDot').className = 'dot ok'; $('connText').textContent = 'live'; }
   } catch (e) {
     if ($('stMsg') && !ST_LAST) { $('stMsg').textContent = 'waiting for chip data: ' + e; $('stMsg').className = 'msg err'; }
@@ -904,9 +1222,9 @@ function stCollectedTargets() {
   return ST_LAST.chips.map(c => stTargetOf(c));
 }
 
-async function stPost(url, body) {
+async function stPost(url, body, method) {
   const r = await fetch(url, {
-    method: body ? 'PATCH' : 'POST',
+    method: method || (body ? 'PATCH' : 'POST'),
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -943,13 +1261,116 @@ async function stRevert() {
   } catch (e) { $('stMsg').textContent = 'revert failed: ' + e; $('stMsg').className = 'msg err'; }
 }
 
+async function gtApply() {
+  const mhz = snapMhz(GT_LOCAL.mhz), mv = snapMv(GT_LOCAL.mv);
+  GT_LOCAL = { mhz, mv };
+  syncGlobalInputs();
+  $('gtMsg').textContent = 'applying custom mode…'; $('gtMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/tuning', {
+      pll_freq_mhz: domains(mhz),
+      voltage_mv: mv
+    });
+    GT_APPLIED = { mhz, mv };
+    $('gtMsg').textContent = 'applied ✓  PLL ' + domains(mhz).join('/') + ' MHz at ' + mv + ' mV (also written to tuning.conf)';
+    $('gtMsg').className = 'msg ok';
+    syncGlobalInputs();
+    setTimeout(loadStation, 400);
+  } catch (e) { $('gtMsg').textContent = 'apply failed: ' + e; $('gtMsg').className = 'msg err'; }
+}
+async function gtRevert() {
+  GT_LOCAL = { ...GT_SAVED };
+  syncGlobalInputs();
+  $('gtMsg').textContent = 'reverting…'; $('gtMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/tuning', {
+      pll_freq_mhz: domains(GT_SAVED.mhz),
+      voltage_mv: GT_SAVED.mv
+    });
+    GT_APPLIED = { ...GT_SAVED };
+    $('gtMsg').textContent = 'reverted to last confirmed ' + GT_SAVED.mhz + ' MHz / ' + GT_SAVED.mv + ' mV';
+    $('gtMsg').className = 'msg ok';
+    syncGlobalInputs();
+    setTimeout(loadStation, 400);
+  } catch (e) { $('gtMsg').textContent = 'revert failed: ' + e; $('gtMsg').className = 'msg err'; }
+}
+
+
+const TUNE_PRESETS = {
+  '174,194,214,234': { freq: [174, 194, 214, 234], volt: 3200, power_target: 62.0, label: 'Low' },
+  '302,322,342,362': { freq: [302, 322, 342, 362], volt: 3300, power_target: 95.0, label: 'Mid' },
+  '396,416,436,456': { freq: [396, 416, 436, 456], volt: 3450, power_target: 130.0, label: 'High' },
+};
+let FACTORY_KEY = '302,322,342,362';
+
+function syncFactorySelection() {
+  document.querySelectorAll('#factoryRow .fac').forEach(b => {
+    const on = b.dataset.preset === FACTORY_KEY;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+async function factoryApply() {
+  const p = TUNE_PRESETS[FACTORY_KEY];
+  if (!p) { $('factoryMsg').textContent = 'pick a factory preset'; $('factoryMsg').className = 'msg err'; return; }
+  $('factoryMsg').textContent = 'applying ' + p.label + '…'; $('factoryMsg').className = 'msg';
+  try {
+    await stPost('/api/v0/boards/nano3s-0/tuning', {
+      pll_freq_mhz: p.freq,
+      voltage_mv: p.volt,
+      power_target_w: p.power_target
+    });
+    GT_APPLIED = { mhz: p.freq[0], mv: p.volt };
+    GT_LOCAL = { ...GT_APPLIED };
+    syncGlobalInputs();
+    $('factoryMsg').textContent = 'applied ' + p.label + ' ✓  PLL ' + p.freq.join('/') + ' MHz, seed ' + p.volt + ' mV, target ' + p.power_target.toFixed(0) + ' W';
+    $('factoryMsg').className = 'msg ok';
+    setTimeout(loadStation, 400);
+  } catch (e) { $('factoryMsg').textContent = 'apply failed: ' + e; $('factoryMsg').className = 'msg err'; }
+}
+
+function bindFactory() {
+  document.querySelectorAll('#factoryRow .fac').forEach(b => {
+    b.addEventListener('click', () => { FACTORY_KEY = b.dataset.preset; syncFactorySelection(); });
+  });
+  if ($('factoryApply')) $('factoryApply').addEventListener('click', factoryApply);
+}
+
+function bindGlobal() {
+  const bind = (rangeId, numId, snap, key) => {
+    const r = $(rangeId), n = $(numId);
+    if (!r || !n) return;
+    const apply = (v) => { GT_LOCAL[key] = snap(v); syncGlobalInputs(); };
+    r.addEventListener('input', () => apply(r.value));
+    n.addEventListener('change', () => apply(n.value));
+    n.addEventListener('keydown', ev => { if (ev.key === 'Enter') apply(n.value); });
+  };
+  bind('gtMhz', 'gtMhzNum', snapMhz, 'mhz');
+  bind('gtMv', 'gtMvNum', snapMv, 'mv');
+  if ($('gtApply')) $('gtApply').addEventListener('click', gtApply);
+  if ($('gtRevert')) $('gtRevert').addEventListener('click', gtRevert);
+}
+
 if ($('stApply')) {
   $('stApply').addEventListener('click', stApply);
   $('stSave').addEventListener('click', stSave);
   $('stRevert').addEventListener('click', stRevert);
+  document.querySelectorAll('.hm-row button').forEach(b => b.addEventListener('click', () => {
+    ST_HM = b.dataset.hm;
+    document.querySelectorAll('.hm-row button').forEach(x => x.classList.toggle('on', x === b));
+    if (ST_LAST) renderStation(ST_LAST);
+  }));
+  bindFactory();
+bindGlobal();
+  if (isSample()) {
+    document.body.classList.add('station-sample');
+    if ($('stSampleFlag')) $('stSampleFlag').hidden = false;
+  }
   loadStation();
   setInterval(loadStation, ST_POLL_MS);
 }
+
 
 </script>
 </body>

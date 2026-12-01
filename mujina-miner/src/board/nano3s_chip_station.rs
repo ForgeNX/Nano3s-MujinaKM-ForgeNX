@@ -34,12 +34,15 @@ pub struct ChipSample {
 #[derive(Clone, Debug, Default)]
 pub struct HwWindow {
     samples: VecDeque<ChipSample>,
+    sparks: VecDeque<ChipSample>,
     /// Integral of fail_rate_pct × dt_seconds since process start.
     cum_rate_points: f64,
     last: Option<ChipSample>,
 }
 
 pub const HW_WINDOW: Duration = Duration::from_secs(60);
+/// 5-minute spark history for the station graphs (STATUS is ~15 s).
+pub const SPARK_WINDOW: Duration = Duration::from_secs(300);
 
 impl HwWindow {
     pub fn push(&mut self, sample: ChipSample) {
@@ -52,6 +55,7 @@ impl HwWindow {
             }
         }
         self.samples.push_back(sample);
+        self.sparks.push_back(sample);
         self.last = Some(sample);
         self.trim(sample.at);
     }
@@ -63,6 +67,13 @@ impl HwWindow {
             .is_some_and(|s| now.saturating_duration_since(s.at) > HW_WINDOW)
         {
             self.samples.pop_front();
+        }
+        while self
+            .sparks
+            .front()
+            .is_some_and(|s| now.saturating_duration_since(s.at) > SPARK_WINDOW)
+        {
+            self.sparks.pop_front();
         }
     }
 
@@ -96,6 +107,16 @@ impl HwWindow {
             prev = *s;
         }
         acc.round().max(0.0) as u64
+    }
+
+    /// Effective GH/s samples over the last 5 minutes (oldest first).
+    pub fn hash_spark(&self) -> Vec<f32> {
+        self.sparks.iter().map(|s| s.ghsspd).collect()
+    }
+
+    /// SmartSpeed fail-rate samples over the last 5 minutes (oldest first).
+    pub fn fail_spark(&self) -> Vec<f32> {
+        self.sparks.iter().map(|s| s.fail_rate_pct).collect()
     }
 }
 
@@ -230,6 +251,12 @@ pub struct ChipTargetRow {
     pub saved_mhz: u32,
     pub applied_mhz: u32,
     pub dirty: bool,
+    /// Effective GH/s over the last ~5 minutes (oldest first). Empty until two samples exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hash_spark: Vec<f32>,
+    /// SmartSpeed fail rate (%) over the last ~5 minutes (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fail_spark: Vec<f32>,
 }
 
 /// Response body for `GET /boards/{name}/chip-targets`.
@@ -299,6 +326,40 @@ mod tests {
         assert_eq!(w.samples.len(), 1);
         assert!((w.hw_1m_rate_pct() - 10.0).abs() < 0.01);
         assert_eq!(w.hw_1m_count(), 0);
+        // Spark history is a separate 5-minute window, so all three points stay.
+        assert_eq!(w.hash_spark(), vec![400.0, 400.0, 100.0]);
+        assert_eq!(w.fail_spark(), vec![2.0, 2.0, 10.0]);
+    }
+
+    #[test]
+    fn spark_window_trims_after_five_minutes() {
+        let mut w = HwWindow::default();
+        let t0 = Instant::now();
+        w.push(ChipSample {
+            at: t0,
+            fail_rate_pct: 1.0,
+            nonce_data: 10,
+            nonce_timeout: 0,
+            ghsspd: 200.0,
+        });
+        w.push(ChipSample {
+            at: t0 + Duration::from_secs(15),
+            fail_rate_pct: 2.0,
+            nonce_data: 20,
+            nonce_timeout: 0,
+            ghsspd: 210.0,
+        });
+        w.push(ChipSample {
+            at: t0 + Duration::from_secs(301),
+            fail_rate_pct: 3.0,
+            nonce_data: 30,
+            nonce_timeout: 0,
+            ghsspd: 220.0,
+        });
+        assert_eq!(w.hash_spark(), vec![210.0, 220.0]);
+        assert_eq!(w.fail_spark(), vec![2.0, 3.0]);
+        // 60 s HW window still only keeps the latest sample.
+        assert_eq!(w.samples.len(), 1);
     }
 
     #[test]
