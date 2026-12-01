@@ -1,5 +1,32 @@
 # Changelog
 
+## v5.2.0-ixcanaan.6 (Unreleased, Avalon Nano 3S)
+- **High 384+ rail floor**: clocks at 384 MHz and above (High 396 and the
+  first two 6 MHz sheds to 390 and 384) keep a 3964 mV minimum. FIT and
+  both 137 W-style trips will not write 3938 under those clocks; they
+  shed domain 0 by 6 MHz instead, and never below Mid 302. Mid 302–352
+  stay on FIT_MIN_MV so Mid can still settle near 3834. Clock is restored
+  only after the rail has reached the next clock's floor. FIT also waits
+  six samples after a move so a lagging average cannot overshoot, and the
+  rail stepper records the last confirmed apply (or assumes it after 10 s).
+- **Custom no-target 137 W trip**: honors the clock floor the same way.
+  A Custom/manual setpoint with a blank power-target field now turns the
+  previous FIT loop off instead of leaving the old Mid 95 W target running.
+- **Dashboard pools**: the overview card lists every configured pool from
+  the dashboard payload (name/url/difficulty/connected/weight/accepted/
+  rejected/hashrate). Users and passwords are not included. The legacy
+  single-pool fields remain for older clients.
+- **Tuning page**: `/tuning` (and `#station`) now leads with Factory
+  Low / Mid / High (same `PATCH /tuning` as the dashboard modal), then the
+  Global mV and MHz sliders + inputs, then the per-chip frequency cards.
+  Cards are no longer expandable: Expected, Effective (TH/s and %), and
+  Fail rate sit on the card, temp stays in the hero, and the 5-minute
+  hashrate / fail-rate graphs are seeded from a backend 300 s history
+  (`hash_spark` / `fail_spark` on GET `/chip-targets`). The 60 s HW
+  integral is unchanged.
+- Unchanged: rtos 521d1718 is not packed, 130 W factory ceiling, multipool
+  PR #3 only (held follow-ups stay out).
+
 ## v5.2.0-ixcanaan.4 (Unreleased, Avalon Nano 3S)
 - **Per-chip manual tuning station**: a live dashboard at `/tuning#station`
   (linked from the existing global LOW/MID/HIGH/Custom card). One Nano 3S
