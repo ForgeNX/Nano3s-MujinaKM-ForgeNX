@@ -1,5 +1,18 @@
 # Changelog
 
+## v5.2.0-ixcanaan.7 (Unreleased, Avalon Nano 3S)
+- **Dashboard pools**: the overview card lists configured pools
+  side-by-side in equal columns — 1/2/3 columns for 1/2/3 pools, and 4
+  columns for 4 or more. The Pools card spans the full row so the
+  columns have room. At 720px, 3- and 4-pool layouts wrap to two
+  columns; below 480px every layout stacks to one column. Users and
+  passwords are still not in the dashboard JSON or UI.
+- **Tuning modal**: the hint at the bottom of the dashboard Tuning
+  pop-up is now "Tuning Dashboard" and links to `/tuning` (Factory,
+  Global, and per-chip), not "Per-chip station".
+- Unchanged: High 384+ rail floor, 137 W clock shed, rtos 521d1718
+  not packed, 130 W factory ceiling, multipool PR #3 only.
+
 ## v5.2.0-ixcanaan.6 (Unreleased, Avalon Nano 3S)
 - **High 384+ rail floor**: clocks at 384 MHz and above (High 396 and the
   first two 6 MHz sheds to 390 and 384) keep a 3964 mV minimum. FIT and
