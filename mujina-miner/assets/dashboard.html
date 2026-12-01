@@ -206,11 +206,28 @@
     .pool .val { color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-size: 15px; word-break: break-all; line-height: 1.35; }
     .poolmeta { display: flex; gap: 26px; margin-top: 12px; flex-wrap: wrap; }
     .poolmeta span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); opacity: .75; }
-    .poollist { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
-    .poollist .prow-live { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; font-size:13px; line-height:1.35; }
+    .poollist {
+      display:grid;
+      grid-template-columns: repeat(var(--pool-cols, 1), minmax(0, 1fr));
+      gap: 12px 20px;
+      margin-top: 10px;
+      align-items: start;
+    }
+    .poollist .prow-live {
+      display:flex; flex-direction:column; gap:4px;
+      min-width:0; font-size:13px; line-height:1.35;
+    }
     .poollist .prow-live .purl { color:var(--lime); text-shadow:0 0 8px rgba(200,255,0,.3); word-break:break-all; }
     .poollist .prow-live .pmeta { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--lime); opacity:.8; }
     .poollist .prow-live .pdown { color:var(--mag); }
+    @media (max-width: 720px) {
+      .poollist[data-cols="3"], .poollist[data-cols="4"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 480px) {
+      .poollist, .poollist[data-cols] { grid-template-columns: 1fr; }
+    }
     .poolmeta b {
       display: block; font-family: 'Orbitron', sans-serif; font-weight: 700; font-size: 16px; margin-top: 2px;
       color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-variant-numeric: tabular-nums;
@@ -1388,7 +1405,7 @@
     <div class="card"><div class="label">Boards Online</div><div class="val" id="fboards">—</div></div>
     <div class="card"><div class="label">Total Power</div><div class="val" id="fpower">—</div></div>
     <div class="card fan"><div class="label">Avg Fan</div><div class="val" id="ffan">—</div></div>
-    <div class="card pool span2">
+    <div class="card pool span4">
       <div class="label">Pools</div>
       <div class="val" id="poolval">—</div>
       <div id="poolList" class="poollist"></div>
@@ -2271,22 +2288,34 @@ function renderFleetPools(d) {
   const host = $('poolList');
   if (!list) {
     $('poolval').textContent = d.pool_url || d.pool_name || '—';
-    if (host) host.innerHTML = '';
+    if (host) {
+      host.innerHTML = '';
+      host.style.setProperty('--pool-cols', '1');
+      host.setAttribute('data-cols', '1');
+    }
     return;
   }
+  const cols = Math.max(1, Math.min(4, list.length));
   $('poolval').textContent = list.length + ' pool' + (list.length===1?'':'s');
   if (!host) return;
+  host.style.setProperty('--pool-cols', String(cols));
+  host.setAttribute('data-cols', String(cols));
   host.innerHTML = list.map((p, i) => {
     const url = p.url || p.name || '—';
     const st = p.connected ? 'connected' : 'down';
     const stCls = p.connected ? '' : ' pdown';
-    const w = (p.weight != null) ? (' · ' + p.weight + '%') : '';
+    const w = (p.weight != null) ? (p.weight + '%') : '';
     const acc = (p.accepted != null) ? p.accepted : '—';
     const rej = (p.rejected != null) ? p.rejected : '—';
     const hr = formatHs(p.hashrate_10m);
     const diff = (p.difficulty != null && p.difficulty !== '') ? p.difficulty : '—';
-    return '<div class="prow-live"><span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + '</span>'
-      + '<span class="pmeta' + stCls + '">' + st + w + ' · ' + hr + ' · ' + acc + ' acc / ' + rej + ' rej · diff ' + diff + '</span></div>';
+    return '<div class="prow-live">'
+      + '<span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + '</span>'
+      + '<span class="pmeta' + stCls + '">' + st + (w ? (' · ' + w) : '') + '</span>'
+      + '<span class="pmeta">' + hr + '</span>'
+      + '<span class="pmeta">' + acc + ' acc / ' + rej + ' rej</span>'
+      + '<span class="pmeta">diff ' + diff + '</span>'
+      + '</div>';
   }).join('');
 }
 
