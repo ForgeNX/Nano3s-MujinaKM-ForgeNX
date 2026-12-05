@@ -16,6 +16,7 @@ pub mod pool_config;
 pub mod pool_director;
 pub mod scheduler;
 pub mod stratum_v1;
+pub mod stratum_v2;
 #[cfg(test)]
 mod testing;
 pub mod tracing;
