@@ -16,7 +16,7 @@ pub mod block_881423 {
     use bitcoin::hashes::Hash;
     use bitcoin::pow::CompactTarget;
 
-    use crate::job_source::Extranonce2;
+    use crate::job_source::Extranonce;
 
     // Ground truth field values: These typed constants represent the authoritative
     // field values from block 881,423, parsed from the blockchain. They provide
@@ -160,47 +160,41 @@ pub mod block_881423 {
     // Stratum v1 split points for the coinbase transaction.
     //
     // The extranonce space starts at byte 54 of COINBASE_TX and spans 8 bytes (4 for
-    // extranonce1, 4 for extranonce2).
+    // extranonce_prefix, 4 for extranonce).
 
-    /// Coinbase transaction prefix (coinbase1 in Stratum v1)
+    /// Coinbase transaction prefix (coinbase_prefix in Stratum v1)
     ///
     /// Everything before the extranonce space: version + witness flag + input count +
     /// prev output + prev index + scriptsig length + first part of scriptsig.
-    pub fn coinbase1_bytes() -> &'static [u8] {
+    pub fn coinbase_prefix_bytes() -> &'static [u8] {
         &COINBASE_TX[0..54]
     }
 
     /// Extranonce1 (pool-assigned) as used in this block
-    pub fn extranonce1_bytes() -> &'static [u8] {
+    pub fn extranonce_prefix_bytes() -> &'static [u8] {
         &COINBASE_TX[54..58]
     }
 
-    /// Extranonce2 (miner-chosen) as used in this block
-    pub fn extranonce2_bytes() -> &'static [u8] {
+    /// Extranonce (miner-chosen) as used in this block
+    pub fn extranonce_bytes() -> &'static [u8] {
         &COINBASE_TX[58..62]
     }
 
-    /// Coinbase transaction suffix (coinbase2 in Stratum v1)
+    /// Extranonce (miner-chosen) as used in this block, as an `Extranonce`.
+    pub const EXTRANONCE: Extranonce = Extranonce::from_array([
+        COINBASE_TX[58],
+        COINBASE_TX[59],
+        COINBASE_TX[60],
+        COINBASE_TX[61],
+    ]);
+
+    /// Coinbase transaction suffix.
     ///
     /// Everything after the extranonce space: rest of scriptsig + sequence + outputs +
     /// witness + locktime.
-    pub fn coinbase2_bytes() -> &'static [u8] {
+    pub fn coinbase_suffix_bytes() -> &'static [u8] {
         &COINBASE_TX[62..]
     }
-
-    /// Extranonce1 as Extranonce2 type
-    pub static EXTRANONCE1: LazyLock<Extranonce2> = LazyLock::new(|| {
-        let bytes = extranonce1_bytes();
-        let value = u32::from_le_bytes(bytes.try_into().unwrap());
-        Extranonce2::new(value as u64, bytes.len() as u8).unwrap()
-    });
-
-    /// Extranonce2 as Extranonce2 type
-    pub static EXTRANONCE2: LazyLock<Extranonce2> = LazyLock::new(|| {
-        let bytes = extranonce2_bytes();
-        let value = u32::from_le_bytes(bytes.try_into().unwrap());
-        Extranonce2::new(value as u64, bytes.len() as u8).unwrap()
-    });
 
     /// Merkle branches as raw byte arrays
     ///
@@ -319,6 +313,11 @@ pub mod block_881423 {
         }
 
         #[test]
+        fn test_extranonce_consistency() {
+            assert_eq!(Vec::from(EXTRANONCE), extranonce_bytes());
+        }
+
+        #[test]
         fn test_block_hash_consistency() {
             // Check hash from HEADER_BYTES against ground truth
             let hash_from_bytes = BlockHash::hash(&HEADER_BYTES);
@@ -333,10 +332,10 @@ pub mod block_881423 {
         fn test_coinbase_reconstruction_from_stratum() {
             // Reconstruct coinbase transaction from Stratum components
             let mut reconstructed = Vec::new();
-            reconstructed.extend_from_slice(coinbase1_bytes());
-            reconstructed.extend_from_slice(extranonce1_bytes());
-            reconstructed.extend_from_slice(extranonce2_bytes());
-            reconstructed.extend_from_slice(coinbase2_bytes());
+            reconstructed.extend_from_slice(coinbase_prefix_bytes());
+            reconstructed.extend_from_slice(extranonce_prefix_bytes());
+            reconstructed.extend_from_slice(extranonce_bytes());
+            reconstructed.extend_from_slice(coinbase_suffix_bytes());
 
             assert_eq!(
                 reconstructed.as_slice(),
