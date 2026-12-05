@@ -1,5 +1,14 @@
 # Changelog
 
+## v5.2.0-ixcanaan.8 (Unreleased, Avalon Nano 3S)
+- **Dashboard pools**: each configured pool in the overview card
+  renders inside its own boxed card (same border, cut-corner clip,
+  padding, and panel gradient as the other dashboard cards, with the
+  lime accent bar). The 1/2/3/4-column layout from .7 is unchanged.
+- Unchanged: Tuning Dashboard modal link, High 384+ rail floor, 137 W
+  clock shed, rtos 521d1718 not packed, 130 W factory ceiling,
+  multipool PR #3 only.
+
 ## v5.2.0-ixcanaan.7 (Unreleased, Avalon Nano 3S)
 - **Dashboard pools**: the overview card lists configured pools
   side-by-side in equal columns — 1/2/3 columns for 1/2/3 pools, and 4
