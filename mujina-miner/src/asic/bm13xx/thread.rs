@@ -508,14 +508,14 @@ fn task_to_job_full(task: &HashTask, chip_job_id: u8) -> Result<protocol::JobFul
     let merkle_root = match &template.merkle_root {
         MerkleRootKind::Computed(_) => {
             // Extract EN2 (required for computed merkle roots)
-            let en2 = task
-                .en2
+            let extranonce = task
+                .extranonce
                 .as_ref()
                 .ok_or_else(|| anyhow!("EN2 required for computed merkle root"))?;
 
             // Compute merkle root for this EN2
             template
-                .compute_merkle_root(en2)
+                .compute_merkle_root(extranonce)
                 .context("merkle root computation failed")?
         }
         MerkleRootKind::Fixed(merkle_root) => *merkle_root,
@@ -804,7 +804,7 @@ async fn bm13xx_thread_actor<R, W>(
                                     let full_version = version.apply_to_version(template.version.base());
 
                                     // Compute merkle root for this task's EN2
-                                    match task.en2.as_ref().and_then(|en2| template.compute_merkle_root(en2).ok()) {
+                                    match task.extranonce.as_ref().and_then(|extranonce| template.compute_merkle_root(extranonce).ok()) {
                                         Some(merkle_root) => {
                                             // Build block header
                                             let header = BlockHeader {
@@ -833,7 +833,7 @@ async fn bm13xx_thread_actor<R, W>(
                                                     hash,
                                                     version: full_version,
                                                     ntime: task.ntime,
-                                                    extranonce2: task.en2,
+                                                    extranonce: task.extranonce,
                                                     expected_work,
                                                 };
 
@@ -1019,9 +1019,7 @@ mod tests {
     #[test]
     fn test_task_to_job_full_converts_high_level_types() {
         use crate::asic::bm13xx::test_data::esp_miner_job;
-        use crate::job_source::{
-            Extranonce2, GeneralPurposeBits, JobTemplate, MerkleRootKind, VersionTemplate,
-        };
+        use crate::job_source::{GeneralPurposeBits, JobTemplate, MerkleRootKind, VersionTemplate};
 
         let template = Arc::new(JobTemplate {
             id: "test".into(),
@@ -1037,16 +1035,13 @@ mod tests {
             merkle_root: MerkleRootKind::Fixed(*esp_miner_job::wire_tx::MERKLE_ROOT),
         });
 
-        // Dummy EN2 (doesn't matter since we're using Fixed merkle root)
-        let dummy_en2 = Extranonce2::new(0, 1).unwrap();
-
         // Create dummy channel (not used in this test, just for struct construction)
         let (share_tx, _share_rx) = mpsc::channel(1);
 
         let task = HashTask {
             template,
-            en2_range: None,
-            en2: Some(dummy_en2),
+            extranonce_range: None,
+            extranonce: None,
             share_target: crate::types::Difficulty::from(100_u64).to_target(),
             ntime: *esp_miner_job::wire_tx::NTIME,
             share_tx,
