@@ -55,7 +55,7 @@ use crate::api_client::types::{
 use crate::asic::hash_thread::{
     HashTask, HashThread, HashThreadCapabilities, HashThreadEvent, HashThreadStatus, Share,
 };
-use crate::job_source::{Extranonce2, GeneralPurposeBits, MerkleRootKind, MerkleRootTemplate};
+use crate::job_source::{Extranonce, GeneralPurposeBits, MerkleRootKind, MerkleRootTemplate};
 use crate::types::{Difficulty, HashRate, Temperature};
 
 // ---------------------------------------------------------------------------
@@ -780,6 +780,30 @@ struct JobContext {
     vmask_candidates: [u32; 8],
 }
 
+/// Extranonce slot bytes exactly as `rtos_core.elf` lays them out: zero
+/// padding for slots wider than 8 bytes (Stratum V2 extended channels may
+/// grant up to 32), then the chip's rolled nonce2 little-endian (up to 4
+/// bytes), then the fixed `en2_high` little-endian (up to 4 bytes). For
+/// slots of 1--8 bytes this is the layout every earlier build used, so
+/// Stratum V1 shares are byte-for-byte unchanged.
+fn nano3s_extranonce_bytes(en2_size: u8, nonce2: u32, en2_high: u32) -> Vec<u8> {
+    let en2_size = en2_size as usize;
+    let pad = en2_size.saturating_sub(8);
+    let tail = en2_size - pad;
+    let chip_bytes = tail.min(4);
+    let high_bytes = tail.saturating_sub(4);
+    let mut out = Vec::with_capacity(en2_size);
+    out.resize(pad, 0);
+    out.extend_from_slice(&nonce2.to_le_bytes()[..chip_bytes]);
+    out.extend_from_slice(&en2_high.to_le_bytes()[..high_bytes]);
+    out
+}
+
+/// Offset of the chip-rolled nonce2 inside the extranonce slot.
+fn nano3s_nonce2_pad(en2_size: u8) -> usize {
+    (en2_size as usize).saturating_sub(8)
+}
+
 /// Rebuilds the coinbase for a specific 4-byte nonce2 (little-endian) and
 /// climbs the Merkle branches to produce the root, matching
 /// `rtos_core.elf`'s `miner_gen_nonce2_work()`. Hashes the coinbase as an
@@ -789,17 +813,12 @@ struct JobContext {
 /// transaction, but `sha256d` doesn't care.
 fn compute_merkle_root_for_nonce2(ctx: &JobContext, nonce2: u32) -> bitcoin::TxMerkleNode {
     let en2_size = ctx.en2_size as usize;
-    let chip_bytes = en2_size.min(4);
-    let high_bytes = en2_size.saturating_sub(4);
     let mut coinbase = Vec::with_capacity(
         ctx.coinbase1.len() + ctx.extranonce1.len() + en2_size + ctx.coinbase2.len(),
     );
     coinbase.extend_from_slice(&ctx.coinbase1);
     coinbase.extend_from_slice(&ctx.extranonce1);
-    coinbase.extend_from_slice(&nonce2.to_le_bytes()[..chip_bytes]);
-    if high_bytes > 0 {
-        coinbase.extend_from_slice(&ctx.en2_high.to_le_bytes()[..high_bytes]);
-    }
+    coinbase.extend_from_slice(&nano3s_extranonce_bytes(ctx.en2_size, nonce2, ctx.en2_high));
     coinbase.extend_from_slice(&ctx.coinbase2);
 
     let mut current = sha256d::Hash::hash(&coinbase).to_byte_array();
@@ -887,21 +906,9 @@ fn verify_and_build_share(ctx: &JobContext, nonce2: u32, nonce: u32, mid_id: u8)
         hash,
         version,
         ntime: ctx.ntime,
-        // Dynamic extranonce2 matching pool's negotiated en2_size (e.g. 3, 6, 8 bytes).
-        extranonce2: {
-            let en2_size = ctx.en2_size;
-            let val = if en2_size <= 4 {
-                let mask = if en2_size == 4 {
-                    0xFFFF_FFFFu64
-                } else {
-                    (1u64 << (en2_size * 8)) - 1
-                };
-                (nonce2 as u64) & mask
-            } else {
-                ((ctx.en2_high as u64) << 32) | (nonce2 as u64)
-            };
-            Extranonce2::new(val, en2_size).ok()
-        },
+        // Exact slot bytes the chip hashed, at the pool's negotiated width
+        // (e.g. 3, 6, 8 bytes for Stratum V1; up to 32 for Stratum V2).
+        extranonce: Extranonce::from_bytes(&nano3s_extranonce_bytes(ctx.en2_size, nonce2, ctx.en2_high)).ok(),
         // Uses this nonce's own achieved difficulty (`diff`, computed
         // above) rather than `ctx.share_target`, since every reported
         // nonce is recorded (not just accepted shares) -- an unbiased
@@ -1082,18 +1089,33 @@ fn send_task_to_chain(job_id: u32, task: &HashTask, work_restart: bool) -> Resul
     };
 
     let en2 = task
-        .en2
-        .ok_or_else(|| anyhow!("nano3s: task has no extranonce2 assigned"))?;
-    let en2_size = en2.size();
-    let chip_nonce2_size = (en2_size.min(4)) as i32;
-    let high_en2_bytes = en2_size.saturating_sub(4) as usize;
-    let nonce2_start = (en2.value() & 0xFFFF_FFFF) as u32;
-    let en2_high = if high_en2_bytes > 0 { (en2.value() >> 32) as u32 } else { 0 };
+        .extranonce
+        .ok_or_else(|| anyhow!("nano3s: task has no extranonce assigned"))?;
+    let en2_width = en2.width();
+    if en2_width > Extranonce::MAX_WIDTH || en2_width == 0 {
+        anyhow::bail!("nano3s: extranonce width {en2_width} outside 1..=32");
+    }
+    let en2_size = en2_width as u8;
+    // The scheduler's slice of the range is a counter in the low (up to)
+    // 8 bytes of the slot. Its low 32 bits seed the chip's nonce2 register
+    // and the next 32 bits stay fixed for the job; both are laid out
+    // little-endian the way `rtos_core.elf` rolls them, and the share
+    // reports those exact bytes, so the pool sees what the chip hashed.
+    let en2_bytes: Vec<u8> = en2.into();
+    let mut counter = [0u8; 8];
+    let tail = &en2_bytes[en2_bytes.len().saturating_sub(8)..];
+    counter[8 - tail.len()..].copy_from_slice(tail);
+    let en2_value = u64::from_be_bytes(counter);
+    let tail_len = (en2_size as usize).min(8);
+    let chip_nonce2_size = tail_len.min(4) as i32;
+    let high_en2_bytes = tail_len.saturating_sub(4);
+    let nonce2_start = (en2_value & 0xFFFF_FFFF) as u32;
+    let en2_high = if high_en2_bytes > 0 { (en2_value >> 32) as u32 } else { 0 };
 
-    let coinbase1 = mrt.coinbase1.clone();
-    let extranonce1 = mrt.extranonce1.clone();
-    let coinbase2 = mrt.coinbase2.clone();
-    let nonce2_offset = (coinbase1.len() + extranonce1.len()) as i32;
+    let coinbase1 = mrt.coinbase_prefix.clone();
+    let extranonce1 = mrt.extranonce_prefix.clone();
+    let coinbase2 = mrt.coinbase_suffix.clone();
+    let nonce2_offset = (coinbase1.len() + extranonce1.len() + nano3s_nonce2_pad(en2_size)) as i32;
 
     // Nonce2 embedded little-endian, matching miner_gen_nonce2_work()'s
     // convention. rtos_core.elf's miner_gen_nonce2_work() copies
@@ -1102,10 +1124,7 @@ fn send_task_to_chain(job_id: u32, task: &HashTask, work_restart: bool) -> Resul
     let mut coinbase = Vec::with_capacity(coinbase1.len() + extranonce1.len() + en2_size as usize + coinbase2.len());
     coinbase.extend_from_slice(&coinbase1);
     coinbase.extend_from_slice(&extranonce1);
-    coinbase.extend_from_slice(&nonce2_start.to_le_bytes()[..chip_nonce2_size as usize]);
-    if high_en2_bytes > 0 {
-        coinbase.extend_from_slice(&en2_high.to_le_bytes()[..high_en2_bytes]);
-    }
+    coinbase.extend_from_slice(&nano3s_extranonce_bytes(en2_size, nonce2_start, en2_high));
     coinbase.extend_from_slice(&coinbase2);
 
     let nmerkles = mrt.merkle_branches.len();
@@ -5308,6 +5327,8 @@ mod tests {
             (4, 42 + 4 + 4 + 42, 0x12345678, 0, &[0x78, 0x56, 0x34, 0x12]),
             (6, 42 + 0 + 6 + 42, 0x12345678, 0x00000001, &[0x78, 0x56, 0x34, 0x12, 0x01, 0x00]),
             (8, 42 + 4 + 8 + 42, 0x12345678, 0x9abcdef0, &[0x78, 0x56, 0x34, 0x12, 0xf0, 0xde, 0xbc, 0x9a]),
+            // Stratum V2 extended channel slot wider than 8 bytes: zero pad, then the same 8-byte tail.
+            (16, 42 + 4 + 16 + 42, 0x12345678, 0x9abcdef0, &[0, 0, 0, 0, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12, 0xf0, 0xde, 0xbc, 0x9a]),
         ];
 
         for &(en2_size, exp_len, nonce2, en2_high, exp_bytes) in cases {
@@ -5334,8 +5355,8 @@ mod tests {
 
             // Test share building reproduces exact Extranonce2 bytes and width
             let (share, _passed) = verify_and_build_share(&ctx, nonce2, 0x99999999, 0);
-            let share_en2 = share.extranonce2.expect("share must have extranonce2");
-            assert_eq!(share_en2.size(), en2_size, "extranonce2 size mismatch");
+            let share_en2 = share.extranonce.expect("share must have extranonce");
+            assert_eq!(share_en2.width(), en2_size as usize, "extranonce size mismatch");
             assert_eq!(Vec::<u8>::from(share_en2), exp_bytes, "serialized bytes mismatch");
         }
     }

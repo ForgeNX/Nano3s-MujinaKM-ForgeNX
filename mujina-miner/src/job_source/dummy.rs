@@ -1,7 +1,7 @@
 //! Dummy job source for testing and development.
 //!
 //! This source generates JobTemplates based on real block data from block 881,423,
-//! using its coinbase transaction parts, merkle branches, and winning extranonce2
+//! using its coinbase transaction parts, merkle branches, and winning extranonce
 //! value.
 
 use crate::tracing::prelude::*;
@@ -15,14 +15,14 @@ use crate::types::{HashRate, ShareRate};
 
 use super::test_blocks::block_881423;
 use super::{
-    Extranonce2Range, GeneralPurposeBits, JobTemplate, MerkleRootKind, MerkleRootTemplate,
+    ExtranonceRange, GeneralPurposeBits, JobTemplate, MerkleRootKind, MerkleRootTemplate,
     SourceCommand, SourceEvent, VersionTemplate,
 };
 
 /// Dummy job source that generates work from test block data.
 ///
 /// Emits JobTemplates on a fixed interval using data from block 881,423,
-/// configured with the block's extranonce2 and version values.
+/// configured with the block's extranonce and version values.
 pub struct DummySource {
     /// Where to send events to scheduler
     event_tx: mpsc::Sender<SourceEvent>,
@@ -44,23 +44,16 @@ impl DummySource {
     /// Create a new dummy source.
     ///
     /// Builds a JobTemplate from block 881,423 with its coinbase parts, merkle
-    /// branches, and extranonce2/version values.
+    /// branches, and extranonce/version values.
     pub fn new(
         command_rx: mpsc::Receiver<SourceCommand>,
         event_tx: mpsc::Sender<SourceEvent>,
         shutdown: CancellationToken,
         interval: Duration,
     ) -> Result<Self> {
-        // Extract extranonce2 from block 881,423
-        let extranonce2_bytes = block_881423::extranonce2_bytes();
-        let extranonce2_actual = u32::from_le_bytes(extranonce2_bytes.try_into().expect("4 bytes"));
-
-        // Extranonce2 range starting at the block's value
-        let extranonce2_range = Extranonce2Range::new_range(
-            extranonce2_actual as u64,
-            extranonce2_actual as u64 + 100,
-            4, // 4 bytes
-        )?;
+        // Start the extranonce range at the winning block's extranonce, so
+        // the first thread can find the real block hash.
+        let extranonce_range = ExtranonceRange::starting_at(block_881423::EXTRANONCE);
 
         // Get merkle branches as typed TxMerkleNode
         let merkle_branches = block_881423::MERKLE_BRANCHES.clone();
@@ -87,10 +80,10 @@ impl DummySource {
 
             // Use computed merkle root with authentic coinbase parts
             merkle_root: MerkleRootKind::Computed(MerkleRootTemplate {
-                coinbase1: block_881423::coinbase1_bytes().to_vec(),
-                extranonce1: block_881423::extranonce1_bytes().to_vec(),
-                extranonce2_range,
-                coinbase2: block_881423::coinbase2_bytes().to_vec(),
+                coinbase_prefix: block_881423::coinbase_prefix_bytes().to_vec(),
+                extranonce_prefix: block_881423::extranonce_prefix_bytes().to_vec(),
+                extranonce_range,
+                coinbase_suffix: block_881423::coinbase_suffix_bytes().to_vec(),
                 merkle_branches,
             }),
         };
@@ -185,7 +178,7 @@ mod tests {
             nonce: block_881423::NONCE,
             time: block_881423::TIME,
             version: *block_881423::VERSION,
-            extranonce2: None,
+            extranonce: None,
         };
         command_tx
             .send(SourceCommand::SubmitShare(share))
@@ -212,9 +205,9 @@ mod tests {
             _ => panic!("Expected computed merkle root"),
         };
 
-        // Compute merkle root with the golden extranonce2
+        // Compute merkle root with the golden extranonce
         let computed_merkle_root = merkle_template
-            .compute_merkle_root(&block_881423::EXTRANONCE2)
+            .compute_merkle_root(&block_881423::EXTRANONCE)
             .expect("valid merkle root computation");
 
         // Build block header with golden values
