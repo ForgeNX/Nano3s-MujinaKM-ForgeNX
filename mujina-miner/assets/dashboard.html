@@ -211,11 +211,21 @@
       grid-template-columns: repeat(var(--pool-cols, 1), minmax(0, 1fr));
       gap: 12px 20px;
       margin-top: 10px;
-      align-items: start;
+      align-items: stretch;
     }
     .poollist .prow-live {
       display:flex; flex-direction:column; gap:4px;
       min-width:0; font-size:13px; line-height:1.35;
+      position: relative;
+      background: linear-gradient(160deg, var(--panel), #070b14);
+      border: 1px solid var(--line);
+      padding: 14px 15px;
+      overflow: hidden;
+      clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+    }
+    .poollist .prow-live::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px;
+      background: var(--lime); box-shadow: 0 0 10px var(--lime); opacity: .8;
     }
     .poollist .prow-live .purl { color:var(--lime); text-shadow:0 0 8px rgba(200,255,0,.3); word-break:break-all; }
     .poollist .prow-live .pmeta { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--lime); opacity:.8; }
