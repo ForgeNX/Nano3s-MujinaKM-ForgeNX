@@ -393,8 +393,9 @@ function render() {
     const live = p.connected ? 'on' : 'off';
     const state = p.connected ? 'connected' : 'down';
     card.innerHTML =
-      '<h3>Pool ' + (i + 1) + ' <span class="dot ' + live + '"></span> ' + state + '</h3>' +
-      '<div class="row"><label>Pool URL</label><input type="text" data-k="url" value="' + esc(p.url) + '" placeholder="stratum+tcp://pool.example.com:3333" autocomplete="off"></div>' +
+      '<h3>Pool ' + (i + 1) + ' <span class="dot ' + live + '"></span> ' + state +
+        (/^stratum2\+tcp:\/\//i.test(String(p.url || '')) ? ' <span class="badge" title="Stratum V2: encrypted and pool-authenticated">SV2 · encrypted</span>' : '') + '</h3>' +
+      '<div class="row"><label>Pool URL</label><input type="text" data-k="url" value="' + esc(p.url) + '" placeholder="stratum+tcp://pool.example.com:3333 or stratum2+tcp://host:port/key" autocomplete="off"></div>' +
       '<div class="row"><label>Worker</label><input type="text" data-k="user" value="' + esc(p.user) + '" autocomplete="off"></div>' +
       '<div class="row"><label>Password <small>(blank keeps the stored one)</small></label><input type="password" data-k="password" placeholder="' + (p.password_set ? 'unchanged (set)' : 'none set') + '" autocomplete="new-password"></div>' +
       '<div class="row"><label>Weight</label><div class="weight"><input type="range" min="0" max="100" step="1" value="' + p.weight + '"><output>' + p.weight + '%</output></div></div>' +

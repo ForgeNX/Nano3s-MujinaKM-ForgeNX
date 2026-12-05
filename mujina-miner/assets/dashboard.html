@@ -230,6 +230,11 @@
     .poollist .prow-live .purl { color:var(--lime); text-shadow:0 0 8px rgba(200,255,0,.3); word-break:break-all; }
     .poollist .prow-live .pmeta { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--lime); opacity:.8; }
     .poollist .prow-live .pdown { color:var(--mag); }
+    .pbadge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:3px;
+      font-size:10px; letter-spacing:.08em; text-transform:uppercase; vertical-align:middle;
+      text-shadow:none; white-space:nowrap; }
+    .pbadge-sv2 { color:#001b0b; background:var(--lime); box-shadow:0 0 8px rgba(200,255,0,.45); }
+    .pbadge-sv1 { color:var(--lime); border:1px solid rgba(200,255,0,.45); opacity:.7; }
     @media (max-width: 720px) {
       .poollist[data-cols="3"], .poollist[data-cols="4"] {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2285,7 +2290,20 @@ function drawHeroSparkline(series) {
 
 function poolHost(url) {
   if (!url) return '';
-  return String(url).replace(/^stratum\+tcp:\/\//i,'').replace(/^stratum\+ssl:\/\//i,'');
+  const s = String(url);
+  // Stratum V2: show host:port only; the authority key is long and public.
+  const v2 = s.match(/^stratum2\+tcp:\/\/([^\/]+)/i);
+  if (v2) return v2[1];
+  return s.replace(/^stratum\+tcp:\/\//i,'').replace(/^stratum\+ssl:\/\//i,'');
+}
+// Per-pool protocol badge. Kept as its own helper so any pool layout
+// (rows or boxed cards) can drop it next to the pool title.
+function poolProtoBadge(p) {
+  const v2 = p && (p.protocol === 'sv2' || p.encrypted === true
+    || /^stratum2\+tcp:\/\//i.test(String(p.url || '')));
+  return v2
+    ? '<span class="pbadge pbadge-sv2" title="Stratum V2: encrypted and pool-authenticated">SV2 · encrypted</span>'
+    : '<span class="pbadge pbadge-sv1" title="Stratum V1: plain text">SV1</span>';
 }
 function formatHs(hs) {
   const n = Number(hs) || 0;
@@ -2320,7 +2338,7 @@ function renderFleetPools(d) {
     const hr = formatHs(p.hashrate_10m);
     const diff = (p.difficulty != null && p.difficulty !== '') ? p.difficulty : '—';
     return '<div class="prow-live">'
-      + '<span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + '</span>'
+      + '<span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + ' ' + poolProtoBadge(p) + '</span>'
       + '<span class="pmeta' + stCls + '">' + st + (w ? (' · ' + w) : '') + '</span>'
       + '<span class="pmeta">' + hr + '</span>'
       + '<span class="pmeta">' + acc + ' acc / ' + rej + ' rej</span>'

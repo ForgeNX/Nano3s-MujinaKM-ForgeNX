@@ -15,6 +15,8 @@ use crate::job_source::{
     dummy::DummySource,
     forced_rate::{ForcedRateConfig, ForcedRateSource},
     stratum_v1::StratumV1Source,
+    stratum_v2::{SourceConfig as Sv2SourceConfig, StratumV2Source},
+    upstream::{Endpoint, Protocol},
 };
 use crate::pool_config::PoolEntry;
 use crate::scheduler::SourceRegistration;
@@ -199,6 +201,78 @@ async fn spawn_stratum(
     let (event_tx, event_rx) = mpsc::channel::<SourceEvent>(100);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SourceCommand>(10);
     let pool_url = entry.url.clone();
+
+    // Stratum V2 (`stratum2+tcp://host:port/<authority_key>`): a Noise-
+    // encrypted extended channel. Saved URLs are validated on PUT, so a
+    // parse failure here means a hand-edited pools.conf; log it and leave
+    // this slot idle rather than fall back to plain text.
+    if crate::pool_config::is_sv2_url(&pool_url) {
+        match Endpoint::parse(&pool_url) {
+            Ok(Endpoint {
+                host,
+                port,
+                protocol: Protocol::StratumV2 { authority_key },
+            }) => {
+                info!(pool = %name, host = %host, port, "Using Stratum V2 source (encrypted)");
+                let sv2 = StratumV2Source::new(
+                    Sv2SourceConfig {
+                        host,
+                        port,
+                        authority_key,
+                        user: entry.user.clone(),
+                        vendor: "mujina".to_string(),
+                        hardware_version: "avalon-nano3s".to_string(),
+                        firmware: format!("mujina-miner/{}", env!("CARGO_PKG_VERSION")),
+                        device_id: String::new(),
+                    },
+                    cmd_rx,
+                    event_tx,
+                    cancel.clone(),
+                );
+                let cancel_sv2 = cancel.clone();
+                tokio::spawn(async move {
+                    let _ = cancel_sv2;
+                    if let Err(e) = sv2.run().await {
+                        error!(error = %e, "Stratum v2 source error");
+                    }
+                });
+            }
+            Ok(_) | Err(_) => {
+                error!(pool = %name, "Invalid stratum2+tcp:// pool URL; pool left idle");
+                cancel.cancel();
+                return cancel;
+            }
+        }
+    } else {
+        spawn_stratum_v1(&cancel, entry, &pool_url, index, cmd_rx, event_tx);
+    }
+
+    if source_reg_tx
+        .send(SourceRegistration {
+            name: name.to_string(),
+            url: Some(pool_url),
+            event_rx,
+            command_tx: cmd_tx,
+            weight: entry.weight,
+        })
+        .await
+        .is_err()
+    {
+        warn!(pool = %name, "Scheduler gone; pool session will exit");
+        cancel.cancel();
+    }
+    cancel
+}
+
+fn spawn_stratum_v1(
+    cancel: &CancellationToken,
+    entry: &PoolEntry,
+    pool_url: &str,
+    index: usize,
+    cmd_rx: mpsc::Receiver<SourceCommand>,
+    event_tx: mpsc::Sender<SourceEvent>,
+) {
+    let pool_url = pool_url.to_string();
     let stratum_config = StratumPoolConfig {
         url: pool_url.clone(),
         username: entry.user.clone(),
@@ -258,22 +332,6 @@ async fn spawn_stratum(
             }
         });
     }
-
-    if source_reg_tx
-        .send(SourceRegistration {
-            name: name.to_string(),
-            url: Some(pool_url),
-            event_rx,
-            command_tx: cmd_tx,
-            weight: entry.weight,
-        })
-        .await
-        .is_err()
-    {
-        warn!(pool = %name, "Scheduler gone; pool session will exit");
-        cancel.cancel();
-    }
-    cancel
 }
 
 async fn spawn_dummy(
@@ -425,5 +483,51 @@ mod tests {
         // The director task itself ended because of the token, not because
         // the process restarted. pool-0 was still the original session.
         assert!(first.event_rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn sv2_pool_registers_alongside_a_v1_pool() {
+        const KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
+        let shutdown = CancellationToken::new();
+        let (_reload_tx, reload_rx) = mpsc::channel(4);
+        let (reg_tx, mut reg_rx) = mpsc::channel(8);
+        let (cmd_tx, _cmd_rx) = mpsc::channel(8);
+        let sv2_url = format!("stratum2+tcp://sv2.example:3336/{KEY}");
+        let initial = vec![
+            entry(&sv2_url, 50),
+            entry("stratum+tcp://a.example:3333", 50),
+        ];
+        let director = shutdown.clone();
+        let task = tokio::spawn(async move {
+            run(director, reload_rx, reg_tx, cmd_tx, initial).await;
+        });
+        // Neither source connects: both wait for a hash rate first.
+        let first = reg_rx.recv().await.expect("sv2 pool registered");
+        assert_eq!(first.url.as_deref(), Some(sv2_url.as_str()));
+        assert_eq!(first.weight, 50);
+        let second = reg_rx.recv().await.expect("v1 pool registered");
+        assert_eq!(second.url.as_deref(), Some("stratum+tcp://a.example:3333"));
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_sv2_url_in_pools_conf_leaves_the_slot_idle() {
+        let shutdown = CancellationToken::new();
+        let (reg_tx, mut reg_rx) = mpsc::channel(8);
+        let token = spawn_stratum(
+            &shutdown,
+            &reg_tx,
+            &entry("stratum2+tcp://sv2.example:3336/notakey", 100),
+            "pool-0",
+            0,
+        )
+        .await;
+        assert!(token.is_cancelled());
+        drop(reg_tx);
+        assert!(
+            reg_rx.recv().await.is_none(),
+            "no registration for a bad url"
+        );
     }
 }
