@@ -15,6 +15,16 @@ use std::time::Duration;
 static SHARES_ACCEPTED: AtomicU64 = AtomicU64::new(0);
 static SHARES_REJECTED: AtomicU64 = AtomicU64::new(0);
 
+/// Counts one pool verdict in the process-wide totals. Shared by the
+/// Stratum V1 and V2 sources so the Info page sums both.
+pub(crate) fn record_share_result(accepted: bool) {
+    if accepted {
+        SHARES_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        SHARES_REJECTED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Pool accept/reject totals since this process started.
 pub fn share_accept_reject_counts() -> (u64, u64) {
     (
@@ -342,7 +352,6 @@ impl StratumV1Source {
                     self.first_share_logged = true;
                     info!(
                         pool = %self.config.url,
-                        user = %self.config.username,
                         nonce = format!("{:#x}", nonce),
                         job_id = %job_id,
                         "First share accepted."
@@ -350,7 +359,6 @@ impl StratumV1Source {
                 } else {
                     debug!(
                         pool = %self.config.url,
-                        user = %self.config.username,
                         nonce = format!("{:#x}", nonce),
                         job_id = %job_id,
                         "Share accepted."
