@@ -409,6 +409,13 @@ pub struct PoolStatus {
     /// Why the pool is not connected, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// `sv1` (Stratum V1, plain text) or `sv2` (Stratum V2, Noise-encrypted
+    /// and pool-authenticated), from the URL scheme.
+    #[serde(default)]
+    pub protocol: String,
+    /// True when the link to the pool is encrypted (Stratum V2).
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

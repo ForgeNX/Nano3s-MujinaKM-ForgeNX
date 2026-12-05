@@ -128,7 +128,8 @@ pub struct PoolEntry {
 }
 
 /// Rejects a set that is not 1..=4 pools, whose weights do not sum to 100,
-/// or whose URL is not `stratum+tcp://` or `stratum+ssl://`.
+/// or whose URL is not `stratum+tcp://`, `stratum+ssl://`, or a Stratum V2
+/// `stratum2+tcp://host:port/<authority_key>` with a valid Base58Check key.
 pub fn validate(pools: &[PoolEntry]) -> Result<(), &'static str> {
     if pools.is_empty() || pools.len() > MAX_POOLS {
         return Err("need 1 to 4 pools");
@@ -138,18 +139,48 @@ pub fn validate(pools: &[PoolEntry]) -> Result<(), &'static str> {
         return Err("weights must sum to 100");
     }
     for pool in pools {
-        if !stratum_url(&pool.url) {
-            return Err("url must be stratum+tcp:// or stratum+ssl://");
+        if let Some(reason) = pool_url_error(&pool.url) {
+            return Err(reason);
         }
     }
     Ok(())
 }
 
 pub fn stratum_url(url: &str) -> bool {
+    pool_url_error(url).is_none()
+}
+
+/// True for a `stratum2+tcp://` URL (Noise-encrypted Stratum V2).
+pub fn is_sv2_url(url: &str) -> bool {
+    url.starts_with("stratum2+tcp://")
+}
+
+/// Why `url` cannot be used as a pool URL, or `None` if it can.
+///
+/// Stratum V2 URLs are parsed in full so a mistyped authority key (its
+/// Base58Check checksum fails) or a missing port is caught at save time
+/// instead of as a failed handshake later.
+pub fn pool_url_error(url: &str) -> Option<&'static str> {
+    use crate::job_source::upstream::{Endpoint, ParseEndpointError};
+    if is_sv2_url(url) {
+        return match Endpoint::parse(url) {
+            Ok(_) => None,
+            Err(ParseEndpointError::MissingAuthorityKey) => Some(
+                "stratum2+tcp:// needs the pool's authority key: stratum2+tcp://host:port/<key>",
+            ),
+            Err(ParseEndpointError::InvalidAuthorityKey(_)) => Some(
+                "stratum2+tcp:// authority key is not a valid Base58Check pool key (check for a typo)",
+            ),
+            Err(_) => Some("stratum2+tcp:// url must be stratum2+tcp://host:port/<key>"),
+        };
+    }
     let rest = url
         .strip_prefix("stratum+tcp://")
         .or_else(|| url.strip_prefix("stratum+ssl://"));
-    matches!(rest, Some(host) if !host.is_empty())
+    match rest {
+        Some(host) if !host.is_empty() => None,
+        _ => Some("url must be stratum+tcp://, stratum+ssl://, or stratum2+tcp://host:port/<key>"),
+    }
 }
 
 /// Loads `pools.conf`, or migrates a legacy `pool.conf` into one pool at
@@ -407,6 +438,79 @@ mod tests {
         five.push(pools[0].clone());
         five.push(pools[0].clone());
         assert!(validate(&five).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SV2_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
+
+    #[test]
+    fn sv2_url_validation_checks_the_authority_key() {
+        assert_eq!(
+            pool_url_error(&format!("stratum2+tcp://sv2.example:3336/{SV2_KEY}")),
+            None
+        );
+        assert_eq!(
+            pool_url_error(&format!("stratum2+tcp://[::1]:3336/{SV2_KEY}")),
+            None
+        );
+        assert!(is_sv2_url("stratum2+tcp://x"));
+        assert!(!is_sv2_url("stratum+tcp://x:1"));
+        // Last character changed: checksum fails.
+        let typo = format!(
+            "stratum2+tcp://sv2.example:3336/{}m",
+            &SV2_KEY[..SV2_KEY.len() - 1]
+        );
+        assert!(pool_url_error(&typo).unwrap().contains("Base58Check"));
+        assert!(
+            pool_url_error("stratum2+tcp://sv2.example:3336")
+                .unwrap()
+                .contains("authority key")
+        );
+        assert!(pool_url_error("stratum2+tcp://sv2.example:3336/").is_some());
+        assert!(pool_url_error(&format!("stratum2+tcp://sv2.example/{SV2_KEY}")).is_some());
+        assert!(
+            pool_url_error(&format!("stratum2+tcp://sv2.example:3336/{SV2_KEY}/extra")).is_some()
+        );
+        assert!(pool_url_error("stratum2+ssl://sv2.example:3336").is_some());
+        // V1 behaviour is unchanged.
+        assert_eq!(pool_url_error("stratum+tcp://a.example:3333"), None);
+        assert_eq!(pool_url_error("stratum+ssl://a.example:3333"), None);
+        assert!(pool_url_error("stratum+tcp://").is_some());
+        assert!(pool_url_error("http://nope").is_some());
+    }
+
+    #[test]
+    fn sv2_pool_round_trips_through_pools_conf() {
+        let dir = temp_path("sv2_roundtrip_dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pools_path = dir.join("pools.conf");
+        let legacy = dir.join("pool.conf");
+        let pools = vec![
+            PoolEntry {
+                url: format!("stratum2+tcp://sv2.example:3336/{SV2_KEY}"),
+                user: "a.worker".into(),
+                pass: String::new(),
+                weight: 70,
+            },
+            PoolEntry {
+                url: "stratum+tcp://b.example:3333".into(),
+                user: "b.worker".into(),
+                pass: "x".into(),
+                weight: 30,
+            },
+        ];
+        save_pools_to(&pools_path, &legacy, &pools).unwrap();
+        assert_eq!(load_pools_from(&pools_path, &legacy), pools);
+        let bad = vec![PoolEntry {
+            url: "stratum2+tcp://sv2.example:3336/notakey".into(),
+            user: "a.worker".into(),
+            pass: String::new(),
+            weight: 100,
+        }];
+        assert!(save_pools_to(&pools_path, &legacy, &bad).is_err());
+        // The rejected save left the good file in place.
+        assert_eq!(load_pools_from(&pools_path, &legacy), pools);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

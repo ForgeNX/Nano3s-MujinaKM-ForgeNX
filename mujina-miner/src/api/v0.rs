@@ -2133,8 +2133,8 @@ async fn get_pool() -> Json<PoolConfigResponse> {
     request_body = PoolConfigRequest,
     responses(
         (status = OK, description = "Pool 1 saved and applied", body = PoolConfigResponse),
-        (status = BAD_REQUEST, description = "No fields set, or url isn't a stratum+tcp://\
-            or stratum+ssl:// URL"),
+        (status = BAD_REQUEST, description = "No fields set, or url isn't a stratum+tcp://, \
+            stratum+ssl:// or valid stratum2+tcp://host:port/key URL"),
         (status = INTERNAL_SERVER_ERROR, description = "Failed to write the config file"),
     ),
 )]
@@ -2222,6 +2222,7 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
         .map(|pool| {
             let live = telemetry.sources.iter().find(|s| s.url.as_deref() == Some(pool.url.as_str()));
             let connected = live.map(|s| s.connected).unwrap_or(false);
+            let sv2 = crate::pool_config::is_sv2_url(&pool.url);
             PoolStatus {
                 url: pool.url,
                 user: pool.user,
@@ -2242,6 +2243,8 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
                 )
                 .to_string(),
                 last_error: live.and_then(|s| s.last_error.clone()),
+                protocol: if sv2 { "sv2" } else { "sv1" }.to_string(),
+                encrypted: sv2,
             }
         })
         .collect();
@@ -2251,9 +2254,11 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
 /// Replace the pool set and apply it immediately, in this process.
 ///
 /// At most 4 pools. Weights are percents and must sum to 100. A weight of
-/// 0 keeps the pool as a failover backup. URLs must be `stratum+tcp://` or
-/// `stratum+ssl://`. Omitting `password` keeps the stored password when
-/// the url and user are unchanged.
+/// 0 keeps the pool as a failover backup. URLs must be `stratum+tcp://`,
+/// `stratum+ssl://`, or Stratum V2 `stratum2+tcp://host:port/<authority_key>`;
+/// the V2 authority key's Base58Check checksum is verified here, so a typo
+/// is a 400 rather than a failed handshake later. Omitting `password` keeps
+/// the stored password when the url and user are unchanged.
 #[utoipa::path(
     put,
     path = "/pools",
@@ -2262,7 +2267,8 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
     responses(
         (status = OK, description = "Pools saved and applied", body = PoolsResponse),
         (status = BAD_REQUEST, description = "More than 4 pools, weights do not sum to 100, \
-            or a URL is not stratum+tcp:// or stratum+ssl://"),
+            a URL is not stratum+tcp://, stratum+ssl:// or stratum2+tcp://host:port/key, \
+            or a Stratum V2 authority key fails its checksum"),
         (status = INTERNAL_SERVER_ERROR, description = "Failed to write the config file"),
     ),
 )]
@@ -2943,6 +2949,33 @@ mod tests {
         .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
+        // Stratum V2: a mistyped authority key fails its Base58Check checksum
+        // and a URL with no key is rejected, both before anything is saved.
+        const SV2_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
+        const SV2_BAD_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnam";
+        for (url, needle) in [
+            (format!("stratum2+tcp://sv2.example:3336/{SV2_BAD_KEY}"), "Base58Check"),
+            ("stratum2+tcp://sv2.example:3336".to_string(), "authority key"),
+            (format!("stratum2+tcp://sv2.example/{SV2_KEY}"), "host:port"),
+        ] {
+            let bad = serde_json::json!({"pools": [{"url": url, "user": "a.worker", "weight": 100}]});
+            let resp = tower::ServiceExt::oneshot(
+                app.clone(),
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/api/v0/pools")
+                    .header("content-type", "application/json")
+                    .body(Body::from(bad.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{url}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains(needle), "{url}: {text}");
+        }
+
         let ok = serde_json::json!({
             "pools": [
                 {"url": "stratum+tcp://a.example:3333", "user": "a.worker", "password": "secret", "weight": 60},
@@ -2972,7 +3005,7 @@ mod tests {
         assert_eq!(applied[0].pass, "secret");
 
         let legacy = tower::ServiceExt::oneshot(
-            app,
+            app.clone(),
             axum::http::Request::builder()
                 .uri("/api/v0/pool")
                 .body(Body::empty())
@@ -2986,6 +3019,38 @@ mod tests {
         assert_eq!(json["url"], "stratum+tcp://a.example:3333");
         assert!(json.get("password").is_none());
         assert_eq!(json["password_set"], true);
+
+        // A valid Stratum V2 pool next to a V1 pool: saved, applied, and
+        // reported per pool as sv2/encrypted vs sv1/plain.
+        let sv2_url = format!("stratum2+tcp://sv2.example:3336/{SV2_KEY}");
+        let mixed = serde_json::json!({
+            "pools": [
+                {"url": sv2_url, "user": "a.worker", "weight": 50},
+                {"url": "stratum+tcp://b.example:3333", "user": "b.worker", "weight": 50}
+            ]
+        });
+        let resp = tower::ServiceExt::oneshot(
+            app.clone(),
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/v0/pools")
+                .header("content-type", "application/json")
+                .body(Body::from(mixed.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["pools"][0]["url"], sv2_url.as_str());
+        assert_eq!(json["pools"][0]["protocol"], "sv2");
+        assert_eq!(json["pools"][0]["encrypted"], true);
+        assert_eq!(json["pools"][1]["protocol"], "sv1");
+        assert_eq!(json["pools"][1]["encrypted"], false);
+        let applied = reload_rx.recv().await.expect("director notified");
+        assert_eq!(applied[0].url, sv2_url);
+        assert_eq!(crate::pool_config::load_pools()[0].url, sv2_url);
 
         unsafe { std::env::remove_var("MUJINA_USERCONFIG") };
         let _ = std::fs::remove_dir_all(&dir);
