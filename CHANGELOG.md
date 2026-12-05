@@ -1,5 +1,23 @@
 # Changelog
 
+## v5.2.0-ixcanaan.9 (Unreleased, Avalon Nano 3S)
+- **Stratum V2 (encrypted pools)**: a pool URL of the form
+  `stratum2+tcp://host:port/<authority_key>` connects over a Noise_NX
+  encrypted, pool-authenticated extended channel (port of upstream
+  256foundation/mujina #65 on stratum-apps 0.8, network+core only).
+  V1 pools are unchanged; the protocol is chosen per pool from the URL.
+- PUT /api/v0/pools rejects a mistyped authority key (Base58Check) with a
+  400; pools.conf stores SV2 URLs as-is.
+- The miner waits for an NTP-set clock before the SV2 handshake (no RTC).
+- Dashboard pool boxes and the Pools page show an "SV2 · encrypted" or
+  "SV1" badge per pool.
+- Shared job-source types use upstream #125's protocol-neutral extranonce
+  names; Nano 3S V1 extranonce bytes are unchanged.
+- Pool user is no longer logged on accepted shares.
+- Cargo.lock is now tracked so release dependencies are pinned.
+- Unchanged: boxed pool layout (.8), Tuning Dashboard link, High 384+
+  rail floor, 137 W clock shed, rtos 521d1718 not packed.
+
 ## v5.2.0-ixcanaan.8 (Unreleased, Avalon Nano 3S)
 - **Dashboard pools**: each configured pool in the overview card
   renders inside its own boxed card (same border, cut-corner clip,

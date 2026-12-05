@@ -453,6 +453,13 @@ mod tests {
             pool_url_error(&format!("stratum2+tcp://[::1]:3336/{SV2_KEY}")),
             None
         );
+        // Solo CKPool's published SV2 endpoint (solo.ckpool.org).
+        assert_eq!(
+            pool_url_error(
+                "stratum2+tcp://stratum.ckpool.org:3336/9anrRNhBh7869XtNnFcCuGBRZP51E635qGbu457J5kHdszhfRc3"
+            ),
+            None
+        );
         assert!(is_sv2_url("stratum2+tcp://x"));
         assert!(!is_sv2_url("stratum+tcp://x:1"));
         // Last character changed: checksum fails.
