@@ -269,7 +269,20 @@ async fn serve_data(
         "pool_name": src.map(|s| s.name.clone()),
         "pool_url": src.and_then(|s| s.url.clone()),
         "difficulty": src.and_then(|s| s.difficulty).map(fmt_diff).unwrap_or_else(|| "—".into()),
+        "pool_protocol": pool_protocol(src.and_then(|s| s.url.as_deref())),
+        "pool_encrypted": src
+            .and_then(|s| s.url.as_deref())
+            .is_some_and(crate::pool_config::is_sv2_url),
     }))
+}
+
+/// `"sv2"` for a Stratum V2 (`stratum2+tcp://`) pool, `"sv1"` otherwise.
+fn pool_protocol(url: Option<&str>) -> &'static str {
+    if url.is_some_and(crate::pool_config::is_sv2_url) {
+        "sv2"
+    } else {
+        "sv1"
+    }
 }
 
 /// Mean of `key` across boards that have it set, rounded to 2 places, or
@@ -457,6 +470,14 @@ fn fmt_uptime(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pool_protocol_follows_the_url_scheme() {
+        assert_eq!(super::pool_protocol(Some("stratum2+tcp://h:1/k")), "sv2");
+        assert_eq!(super::pool_protocol(Some("stratum+tcp://h:1")), "sv1");
+        assert_eq!(super::pool_protocol(None), "sv1");
+    }
+
     use super::*;
 
     #[test]

@@ -206,6 +206,11 @@
     .pool .val { color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-size: 15px; word-break: break-all; line-height: 1.35; }
     .poolmeta { display: flex; gap: 26px; margin-top: 12px; flex-wrap: wrap; }
     .poolmeta span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); opacity: .75; }
+    .pbadge { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:3px;
+      font-size:10px; letter-spacing:.08em; text-transform:uppercase; vertical-align:middle;
+      text-shadow:none; white-space:nowrap; }
+    .pbadge-sv2 { color:#001b0b; background:var(--lime); box-shadow:0 0 8px rgba(200,255,0,.45); }
+    .pbadge-sv1 { color:var(--lime); border:1px solid rgba(200,255,0,.45); opacity:.7; }
     .poolmeta b {
       display: block; font-family: 'Orbitron', sans-serif; font-weight: 700; font-size: 16px; margin-top: 2px;
       color: var(--lime); text-shadow: 0 0 10px rgba(200,255,0,.4); font-variant-numeric: tabular-nums;
@@ -2364,6 +2369,22 @@ function drawHeroSparkline(series) {
   areaPath.setAttribute('d', dArea);
 }
 
+
+// Stratum V2 URLs carry the pool's (public) authority key; show host:port only.
+function poolHost(url) {
+  const s = String(url || '');
+  const v2 = s.match(/^stratum2\+tcp:\/\/([^\/]+)/i);
+  return v2 ? v2[1] : s;
+}
+// Per-pool protocol badge, kept as its own helper so any pool layout can use it.
+function poolProtoBadge(p) {
+  const v2 = p && (p.protocol === 'sv2' || p.encrypted === true
+    || /^stratum2\+tcp:\/\//i.test(String(p.url || '')));
+  return v2
+    ? '<span class="pbadge pbadge-sv2" title="Stratum V2: encrypted and pool-authenticated">SV2 · encrypted</span>'
+    : '<span class="pbadge pbadge-sv1" title="Stratum V1: plain text">SV1</span>';
+}
+
 function renderFleet(d) {
   const f = d.fleet;
   $('fleetsub').textContent = f.boards_online + ' BOARD' + (f.boards_online === 1 ? '' : 'S') + ' REPORTING';
@@ -2379,7 +2400,11 @@ function renderFleet(d) {
   $('fboards').textContent = f.boards_online;
   $('fpower').innerHTML = fx(f.total_power_w, 'W', 1);
   $('ffan').innerHTML = (f.avg_fan_rpm != null) ? Math.round(f.avg_fan_rpm) + ' <small>RPM</small>' : '—';
-  $('poolval').textContent = d.pool_url || d.pool_name || '—';
+  $('poolval').textContent = poolHost(d.pool_url) || d.pool_name || '—';
+  if (d.pool_url) {
+    $('poolval').insertAdjacentHTML('beforeend',
+      poolProtoBadge({ protocol: d.pool_protocol, encrypted: d.pool_encrypted, url: d.pool_url }));
+  }
   $('shares').textContent = (d.shares != null) ? d.shares : '—';
   $('diff').textContent = (d.difficulty != null) ? d.difficulty : '—';
   $('bestdiff').textContent = (d.best_diff != null) ? d.best_diff : '—';
