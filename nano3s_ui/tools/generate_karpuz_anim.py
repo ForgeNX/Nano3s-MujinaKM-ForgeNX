@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Builds c_driver/karpuz_anim.h from the Karpuz pickaxe frames.
 
-Input: the 60 240x240 frames from the Karpuz pickaxe display animation
-(karpuz-anim/frames_240/f000.png .. f059.png, 70 ms per frame), which are
-already masked to the round panel. Output: one global 64-colour RGB565
-palette plus 8-bit indexed frames, raw DEFLATE (wbits -15) for tinflate.
+Input: the 240x240 frames of the calm Karpuz loop (v2: 40 frames at
+70 ms, one swing, body still except a 1.25 px bob). Frames are already
+masked to the round panel. Output: one global 128-colour RGB565 palette
+plus 8-bit indexed frames, raw DEFLATE (wbits -15) for tinflate.
 
-    python3 tools/generate_karpuz_anim.py /workspace/karpuz-anim/frames_240
+    python3 tools/generate_karpuz_anim.py /workspace/karpuz-anim/v2/frames_240 [preview_dir]
 """
 import glob
 import os
@@ -14,7 +14,7 @@ import sys
 import zlib
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 W = H = 240
 FRAME_MS = 70
@@ -27,8 +27,51 @@ def rgb565(r, g, b):
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
 
+def rgb565_to_rgb(v):
+    """Expand RGB565 the same way refresh_karpuz writes the framebuffer."""
+    return ((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3
+
+
+def write_previews(preview_dir, raw, nframes, p565):
+    """Decode through the palette (device path) and write a panel GIF + sheet."""
+    os.makedirs(preview_dir, exist_ok=True)
+    idx = np.frombuffer(bytes(raw), dtype=np.uint8).reshape(nframes, H, W)
+    lut = np.array([rgb565_to_rgb(v) for v in p565], dtype=np.uint8)
+    decoded = [Image.fromarray(lut[idx[n]], "RGB") for n in range(nframes)]
+    for n, im in enumerate(decoded):
+        im.save(os.path.join(preview_dir, f"karpuz-panel-f{n:03d}.png"))
+
+    pal_src = decoded[0].quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    q = [im.quantize(colors=256, method=Image.Quantize.MEDIANCUT,
+                     dither=Image.Dither.FLOYDSTEINBERG, palette=pal_src) for im in decoded]
+    gif_path = os.path.join(preview_dir, "display-karpuz-panel.gif")
+    q[0].save(gif_path, save_all=True, append_images=q[1:], duration=FRAME_MS, loop=0,
+              optimize=False, disposal=2)
+
+    # 4-frame contact sheet in the same style as the .12 screens render.
+    keys = [0, 18, 24, 30]
+    keys = [k for k in keys if k < nframes]
+    gap, caption_h = 16, 28
+    n = len(keys)
+    sheet = Image.new("RGB", (W * n + gap * (n + 1), H + gap * 2 + caption_h), (8, 10, 14))
+    d = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.truetype(
+            "/usr/share/fonts/truetype/sand-box/custom/Source Sans Pro/SourceSansPro-Regular.ttf", 14
+        )
+    except Exception:
+        font = ImageFont.load_default()
+    for i, k in enumerate(keys):
+        x = gap + i * (W + gap)
+        sheet.paste(decoded[k], (x, gap))
+        d.text((x + W // 2, gap + H + 6), f"frame {k}", font=font, fill=(180, 190, 180), anchor="mt")
+    sheet_path = os.path.join(preview_dir, "display-karpuz-render.png")
+    sheet.save(sheet_path)
+    print(f"decoded previews -> {gif_path}, {sheet_path}")
+
+
 def main():
-    src = sys.argv[1] if len(sys.argv) > 1 else "/workspace/karpuz-anim/frames_240"
+    src = sys.argv[1] if len(sys.argv) > 1 else "/workspace/karpuz-anim/v2/frames_240"
     files = sorted(glob.glob(os.path.join(src, "f*.png")))
     if not files:
         sys.exit(f"no frames in {src}")
@@ -87,13 +130,8 @@ def main():
         out.write("};\n\n#endif /* KARPUZ_ANIM_H */\n")
     print(f"{len(frames)} frames, raw {len(raw):,} B, deflate {len(deflate):,} B -> {os.path.normpath(OUT)}")
 
-    # Preview of what the panel will show (decoded through the palette).
     if len(sys.argv) > 2:
-        idx = np.frombuffer(bytes(raw), dtype=np.uint8).reshape(len(frames), H, W)
-        lut = np.array([[((v >> 11) & 31) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3] for v in p565], dtype=np.uint8)
-        os.makedirs(sys.argv[2], exist_ok=True)
-        for n in (0, 24, 44):
-            Image.fromarray(lut[idx[n]]).save(os.path.join(sys.argv[2], f"karpuz-panel-f{n:03d}.png"))
+        write_previews(sys.argv[2], raw, len(frames), p565)
 
 
 if __name__ == "__main__":

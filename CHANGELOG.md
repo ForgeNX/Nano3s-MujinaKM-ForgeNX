@@ -24,7 +24,12 @@
   clock above 432 MHz without the override returns `403 ack_required`;
   with it on, per-chip targets may go to 516 MHz.
 - **Display**: the IX Tech logo page is replaced by the Karpuz pickaxe
-  animation. The page name is `karpuz`; `ixlogo` still works.
+  animation. The page name is `karpuz`; `ixlogo` still works. The first
+  loop looked jerky (the body squashed, leaned and shook across three
+  rapid swings). It is now one calm 2.8 s swing (40 frames at 70 ms):
+  the body stays still except a 1.25 px bob, only the arm moves, and
+  playback advances one frame per refresh so a slow blit cannot skip
+  frames. 411 KB DEFLATE / 2.30 MB raw (was 636 KB / 3.46 MB).
 - **Firmware page**: the Ix Tech maintenance notice, the ixtech.xyz
   shop links (with their Shopify UTM tracking) and the logo are gone.
   An About card has plain links to IxTechCrypto/mujina and

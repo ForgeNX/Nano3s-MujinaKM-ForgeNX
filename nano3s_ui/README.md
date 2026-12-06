@@ -66,10 +66,12 @@ window with a synchronous 25ms click confirmation beep) through:
 - **`ip`**: wlan0 IP via `ifconfig wlan0` scrape and Wi-Fi RSSI signal strength.
 - **`parasite-logo`**: Parasite.space theme logo with 25 FPS animated perimeter
   ring (active only when `theme == "parasite"`).
-- **`karpuz`**: 240x240 Karpuz pickaxe animation on the round panel -- Karpuz
-  swings his pickaxe three times and gold coins pop out on the third hit.
-  60 frames at 70 ms (4.2 s loop), 128-colour RGB565 palette, raw DEFLATE
-  (636 KB) decompressed once at startup (3.46 MB). Built by
+- **`karpuz`**: 240x240 Karpuz pickaxe animation on the round panel --
+  one calm swing: a slow wind-up, a quicker strike with a small spark,
+  and a slow return. The body stays still except a 1.25 px breathing
+  bob; only the arm and pickaxe move. 40 frames at 70 ms (2.8 s loop),
+  128-colour RGB565 palette, raw DEFLATE (411 KB) decompressed once at
+  startup (2.30 MB). Playback advances one frame per refresh. Built by
   `tools/generate_karpuz_anim.py` from the Karpuz frames. In this build
   it replaces the IX Tech logo page; the old page name `ixlogo` still
   selects it.
