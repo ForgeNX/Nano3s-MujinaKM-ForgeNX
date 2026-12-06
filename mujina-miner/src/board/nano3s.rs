@@ -5362,6 +5362,160 @@ mod tests {
     }
 
 
+    /// Regression: CKPool (Stratum V2) rejected every Nano share as
+    /// `difficulty-too-low`. The SV2 source submitted `share.nonce`
+    /// unswapped, so the pool rebuilt a different header than the chip hashed.
+    /// Runs shares built exactly as the Nano builds them through the real
+    /// SV2 mapping and wire encoding, then through the pool-side
+    /// `ExtendedChannel::validate_share`.
+    #[test]
+    fn sv2_shares_validate_against_pool_side_channel() {
+        use bitcoin::hashes::Hash as _;
+        use stratum_apps::stratum_core::binary_sv2::{B064KOwned, Seq0255Owned, Sv2OptionOwned, U256Owned};
+        use stratum_apps::stratum_core::channels_sv2::client::extended::ExtendedChannel;
+        use stratum_apps::stratum_core::channels_sv2::extranonce_manager::ExtranoncePrefix;
+        use stratum_apps::stratum_core::mining_sv2::{NewExtendedMiningJobOwned, SetNewPrevHashOwned};
+
+        // Share target: top byte zero, so roughly 1 in 256 hashes qualify.
+        let mut tb = [0xffu8; 32];
+        tb[0] = 0;
+        let pool_target = bitcoin::pow::Target::from_be_bytes(tb);
+
+        // (rollable extranonce size, pool-assigned prefix length)
+        for &(en2_size, prefix_len) in &[(4u8, 2usize), (8, 4), (8, 8), (16, 4)] {
+            let prefix: Vec<u8> = (0..prefix_len as u8).map(|i| 0xa0 + i).collect();
+            let prev_bytes: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(1));
+            let branches: Vec<[u8; 32]> = (0..3u8).map(|i| [0x40 + i; 32]).collect();
+            let ntime = 1_700_000_000u32;
+            let nbits = 0x1d00ffffu32;
+
+            // A real coinbase transaction (the pool deserializes it):
+            // version, 1 null-prevout input, scriptSig = 4-byte tag + prefix +
+            // extranonce + 3-byte tag, 1 output, locktime.
+            let script_len = 4 + prefix_len + en2_size as usize + 3;
+            let mut coinbase1 = vec![2, 0, 0, 0, 1];
+            coinbase1.extend_from_slice(&[0u8; 32]);
+            coinbase1.extend_from_slice(&[0xff; 4]);
+            coinbase1.push(script_len as u8);
+            coinbase1.extend_from_slice(&[0x03, 0x01, 0x02, 0x03]);
+            let mut coinbase2 = vec![0x2f, 0x6d, 0x2f];
+            coinbase2.extend_from_slice(&[0xff; 4]);
+            coinbase2.push(1);
+            coinbase2.extend_from_slice(&5_000_000_000u64.to_le_bytes());
+            coinbase2.push(22);
+            coinbase2.extend_from_slice(&[0x00, 0x14]);
+            coinbase2.extend_from_slice(&[0x77; 20]);
+            coinbase2.extend_from_slice(&[0; 4]);
+
+            let (tx, _rx) = mpsc::channel(1);
+            let ctx = JobContext {
+                version_base: bitcoin::block::Version::from_consensus(0x20000000),
+                prev_blockhash: bitcoin::BlockHash::from_byte_array(prev_bytes),
+                bits: bitcoin::pow::CompactTarget::from_consensus(nbits),
+                coinbase1,
+                coinbase2,
+                extranonce1: prefix.clone(),
+                en2_size,
+                en2_high: 0x5566_7788,
+                merkle_branches: branches
+                    .iter()
+                    .map(|b| bitcoin::TxMerkleNode::from_byte_array(*b))
+                    .collect(),
+                ntime,
+                share_target: pool_target,
+                share_tx: tx,
+                vmask_candidates: [
+                    0x2000_0000,
+                    0x2000_2000,
+                    0x2000_4000,
+                    0x2000_6000,
+                    0x2000_8000,
+                    0x2000_a000,
+                    0x2000_c000,
+                    0x2000_e000,
+                ],
+            };
+
+            let mut channel = ExtendedChannel::new(
+                1,
+                "test".to_string(),
+                ExtranoncePrefix::from_wire(prefix.clone()).unwrap(),
+                pool_target,
+                1.0,
+                true,
+                en2_size as u16,
+                None,
+            )
+            .expect("valid channel");
+            channel
+                .on_new_extended_mining_job(NewExtendedMiningJobOwned {
+                    channel_id: 1,
+                    job_id: 9,
+                    min_ntime: Sv2OptionOwned::new(None),
+                    version: 0x2000_0000,
+                    version_rolling_allowed: true,
+                    merkle_path: Seq0255Owned::new(branches.iter().copied().map(U256Owned::from).collect()).unwrap(),
+                    coinbase_tx_prefix: B064KOwned::try_from(ctx.coinbase1.clone()).unwrap(),
+                    coinbase_tx_suffix: B064KOwned::try_from(ctx.coinbase2.clone()).unwrap(),
+                })
+                .expect("future job");
+            channel
+                .on_set_new_prev_hash(SetNewPrevHashOwned {
+                    channel_id: 1,
+                    job_id: 9,
+                    prev_hash: U256Owned::from(prev_bytes),
+                    min_ntime: ntime,
+                    nbits,
+                })
+                .expect("activate job");
+
+            let mut accepted = 0;
+            let mut unswapped_accepted = 0;
+            let mut seq = 0u32;
+            let mut nonce2 = 0x1000u32;
+            for nonce in 0u32..2_000_000 {
+                let mid_id = (nonce % 8) as u8;
+                if nonce % 1024 == 0 {
+                    nonce2 = nonce2.wrapping_add(1);
+                }
+                let (hw_share, passed) = verify_and_build_share(&ctx, nonce2, nonce, mid_id);
+                if !passed {
+                    continue;
+                }
+                let share = crate::job_source::Share::from((hw_share, "9".to_string()));
+                let submission = crate::job_source::stratum_v2::share_to_submission(1, share.clone())
+                    .expect("share maps to a submission");
+                seq += 1;
+                let msg = crate::stratum_v2::submit_message(submission.clone(), seq).unwrap();
+                let verdict = channel.validate_share(msg);
+                assert!(
+                    verdict.is_ok(),
+                    "en2_size={en2_size} prefix={prefix_len} nonce={nonce:#x}: pool rejected a share the chip hashed: {verdict:?}"
+                );
+                accepted += 1;
+
+                // The pre-fix mapping (nonce passed through unswapped) must
+                // fail pool-side validation.
+                let mut raw = submission;
+                raw.nonce = share.nonce;
+                seq += 1;
+                let msg = crate::stratum_v2::submit_message(raw, seq).unwrap();
+                if channel.validate_share(msg).is_ok() {
+                    unswapped_accepted += 1;
+                }
+                if accepted >= 6 {
+                    break;
+                }
+            }
+            assert!(accepted >= 6, "en2_size={en2_size}: found only {accepted} shares");
+            assert_eq!(
+                unswapped_accepted, 0,
+                "en2_size={en2_size}: unswapped nonce unexpectedly validated"
+            );
+        }
+    }
+
+
     #[test]
     fn led_effect_parse_and_as_str_roundtrip() {
         let all_effects = [

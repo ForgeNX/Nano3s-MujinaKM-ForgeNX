@@ -1,5 +1,12 @@
 # Changelog
 
+## v5.2.0-ixcanaan.9.1 (Unreleased, Avalon Nano 3S)
+- **Fix: Stratum V2 shares were all rejected (`difficulty-too-low`)**. The SV2
+  source submitted the chip's nonce without the byte swap the V1 source
+  applies, so the pool rebuilt a different header than the chip hashed.
+  Regression test runs Nano-built shares through the SV2 wire encoding and the
+  pool-side `ExtendedChannel::validate_share` for 4/8/16-byte extranonce slots.
+
 ## v5.2.0-ixcanaan.9 (Unreleased, Avalon Nano 3S)
 - **Stratum V2 (encrypted pools)**: a pool URL of the form
   `stratum2+tcp://host:port/<authority_key>` connects over a Noise_NX
