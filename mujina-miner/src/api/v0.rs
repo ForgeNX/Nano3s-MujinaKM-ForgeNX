@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::commands::SchedulerCommand;
+use crate::board::nano3s_psu as psu;
+use axum::response::{IntoResponse, Response};
 use crate::board::nano3s_auto_tune::{AutoTuneRequest, AutoTuneStatus, MAX_DOMAIN_MHZ, NANO3S_ENVELOPE};
 use super::server::SharedState;
 use crate::api_client::types::{
@@ -28,7 +30,7 @@ use crate::api_client::types::{
     BoardTempTargetRequest, BoardTuningRequest, FanCurvePoint, FanCurveRequest, FanCurveResponse,
     FirmwareBundleResponse, FirmwareUploadResponse, MinerPatchRequest, MinerTelemetry,
     PoolConfigRequest, PoolConfigResponse, PoolStatus, PoolsPutRequest, PoolsResponse,
-    PsuOverrideRequest, PsuStatusResponse, SourceTelemetry,
+    PsuLimitsView, PsuOverrideRequest, PsuOverrideView, PsuStatusResponse, SourceTelemetry,
 };
 
 /// Upper bound on a firmware upload body -- generous headroom over the
@@ -206,9 +208,10 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
     }
     // Voltage range and forbidden grid point check.
     if let Some(v) = req.voltage_mv {
-        // Canaan's rail range (VOL_MIN 3200 .. VOL_MAX on the grid, 3990):
-        // the Low row's 3200 mV seed must be accepted.
-        let (min_mv, max_mv) = (crate::board::a3197s::RAIL_MIN_MV, crate::board::a3197s::RAIL_MAX_MV);
+        // Hard rail range: Canaan VOL_MIN (the Low row's 3200 mV seed must
+        // be accepted) up to the PSU override's 4200 mV. Above 3990 mV the
+        // power-input gate (psu::gate_setpoint) also wants the override.
+        let (min_mv, max_mv) = (crate::board::a3197s::RAIL_MIN_MV, psu::OVERRIDE_RAIL_LIMIT_MV);
         if !(min_mv..=max_mv).contains(&v)
             || u16::try_from(v).is_ok_and(|mv| NANO3S_ENVELOPE.forbidden_voltages_mv.contains(&mv))
         {
@@ -217,7 +220,7 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
     }
     // Same range check as the dedicated power-target endpoint.
     if let Some(w) = req.power_target_w
-        && !(20.0..=137.0).contains(&w)
+        && !(20.0..=psu::HARD_POWER_W).contains(&w)
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -237,6 +240,32 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
 /// `nano3s` Cargo feature return 501). At least one of `pll_freq_mhz`/
 /// `voltage_mv`/`power_target_w`/`temp_target_c` must be set; values are
 /// range-checked before being applied.
+/// `403 {"error":"ack_required"}`: the value is above the factory
+/// envelope and needs the acknowledged PSU override.
+fn ack_required() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "ack_required",
+            "detail": "above the factory envelope: turn on the PSU override under Power input (typed I ACCEPT) first",
+        })),
+    )
+        .into_response()
+}
+
+/// Checks a manual setpoint against the power-input profile.
+fn gate_power_input(rail_mv: Option<u32>, base_mhz: Option<u32>, power_w: Option<f64>) -> Result<(), Response> {
+    #[cfg(feature = "nano3s")]
+    let pd = crate::board::nano3s::pd_contract_for_gate();
+    #[cfg(not(feature = "nano3s"))]
+    let pd = psu::FACTORY_W;
+    match psu::gate_setpoint(&psu::current(), pd, rail_mv, base_mhz, power_w) {
+        psu::Gate::Ok => Ok(()),
+        psu::Gate::AckRequired => Err(ack_required()),
+        psu::Gate::OutOfRange => Err(StatusCode::BAD_REQUEST.into_response()),
+    }
+}
+
 #[utoipa::path(
     patch,
     path = "/boards/{name}/tuning",
@@ -248,6 +277,7 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
     responses(
         (status = OK, description = "Tuning command accepted and applied"),
         (status = BAD_REQUEST, description = "No fields set, or a value is outside the allowed range"),
+        (status = FORBIDDEN, description = "ack_required: rail above 3990 mV, base above 432 MHz or a watt goal above the trip needs the PSU override"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support live tuning"),
     ),
@@ -256,7 +286,7 @@ async fn patch_board_tuning(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<BoardTuningRequest>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Response> {
     let known = state
         .board_registry
         .lock()
@@ -265,10 +295,11 @@ async fn patch_board_tuning(
         .into_iter()
         .any(|b| b.name == name);
     if !known {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
 
-    validate_board_tuning(&req)?;
+    validate_board_tuning(&req).map_err(IntoResponse::into_response)?;
+    gate_power_input(req.voltage_mv, req.pll_freq_mhz.map(|f| f[0]), req.power_target_w)?;
 
     #[cfg(feature = "nano3s")]
     {
@@ -278,12 +309,12 @@ async fn patch_board_tuning(
             req.power_target_w,
             req.temp_target_c,
         )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         Ok(StatusCode::OK)
     }
     #[cfg(not(feature = "nano3s"))]
     {
-        Err(StatusCode::NOT_IMPLEMENTED)
+        Err(StatusCode::NOT_IMPLEMENTED.into_response())
     }
 }
 
@@ -547,7 +578,7 @@ async fn patch_board_power_target(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<BoardPowerTargetRequest>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Response> {
     let known = state
         .board_registry
         .lock()
@@ -556,24 +587,25 @@ async fn patch_board_power_target(
         .into_iter()
         .any(|b| b.name == name);
     if !known {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
     // Range check before the value reaches the power-target loop.
     if let Some(w) = req.target_w
-        && !(20.0..=137.0).contains(&w)
+        && !(20.0..=psu::HARD_POWER_W).contains(&w)
     {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into_response());
     }
+    gate_power_input(None, None, req.target_w)?;
 
     #[cfg(feature = "nano3s")]
     {
         crate::board::nano3s::write_power_target_command(req.target_w)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         Ok(StatusCode::OK)
     }
     #[cfg(not(feature = "nano3s"))]
     {
-        Err(StatusCode::NOT_IMPLEMENTED)
+        Err(StatusCode::NOT_IMPLEMENTED.into_response())
     }
 }
 
@@ -670,15 +702,16 @@ async fn get_board_psu(
 
     #[cfg(feature = "nano3s")]
     {
-        let (bus_v, attached, detected_ceiling_w, override_max_w, effective_ceiling_w) =
-            crate::board::nano3s::read_psu_status();
-        Ok(Json(PsuStatusResponse {
-            bus_v,
-            attached,
-            detected_ceiling_w,
-            override_max_w,
-            effective_ceiling_w,
-        }))
+        let s = crate::board::nano3s::read_power_input();
+        Ok(Json(psu_status_response(
+            s.bus_v,
+            s.current_a,
+            s.power_w,
+            s.attached,
+            s.detected_ceiling_w,
+            &s.profile,
+            &s.limits,
+        )))
     }
     #[cfg(not(feature = "nano3s"))]
     {
@@ -698,8 +731,9 @@ async fn get_board_psu(
     ),
     request_body = PsuOverrideRequest,
     responses(
-        (status = OK, description = "Override updated (or cleared)"),
-        (status = BAD_REQUEST, description = "override_max_w outside the allowed range"),
+        (status = OK, description = "Power-input profile updated; returns the new status", body = PsuStatusResponse),
+        (status = BAD_REQUEST, description = "Unknown psu_type, or declared_w / override_cap_w outside the range for the type"),
+        (status = FORBIDDEN, description = "ack_required: override_on without a stored ack, or an ack that is not exactly I ACCEPT"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support PD detection"),
     ),
@@ -708,7 +742,7 @@ async fn patch_board_psu(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<PsuOverrideRequest>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<Json<PsuStatusResponse>, Response> {
     let known = state
         .board_registry
         .lock()
@@ -717,23 +751,114 @@ async fn patch_board_psu(
         .into_iter()
         .any(|b| b.name == name);
     if !known {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
-    if let Some(w) = req.override_max_w
-        && !(15.0..=140.0).contains(&w)
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let change = psu_change_from_request(&req).map_err(IntoResponse::into_response)?;
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let next = psu::apply_change(&psu::current(), &change, now_unix).map_err(|e| match e {
+        psu::ChangeError::AckRequired => ack_required(),
+        psu::ChangeError::BadRequest => StatusCode::BAD_REQUEST.into_response(),
+    })?;
+    let saved = psu::update(|p| *p = next).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
 
     #[cfg(feature = "nano3s")]
     {
-        crate::board::nano3s::write_psu_override_command(req.override_max_w)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok(StatusCode::OK)
+        let _ = saved;
+        let s = crate::board::nano3s::read_power_input();
+        Ok(Json(psu_status_response(
+            s.bus_v,
+            s.current_a,
+            s.power_w,
+            s.attached,
+            s.detected_ceiling_w,
+            &s.profile,
+            &s.limits,
+        )))
     }
     #[cfg(not(feature = "nano3s"))]
     {
-        Err(StatusCode::NOT_IMPLEMENTED)
+        let lim = saved.limits(psu::FACTORY_W);
+        Ok(Json(psu_status_response(None, None, None, None, None, &saved, &lim)))
+    }
+}
+
+/// Parses a `PATCH /psu` body, including the pre-.12 `override_max_w`.
+fn psu_change_from_request(req: &PsuOverrideRequest) -> Result<psu::PsuChange, StatusCode> {
+    let mut c = psu::PsuChange {
+        psu_type: match &req.psu_type {
+            Some(t) => Some(psu::PsuType::parse(t).ok_or(StatusCode::BAD_REQUEST)?),
+            None => None,
+        },
+        declared_w: req.declared_w,
+        override_on: req.override_on,
+        override_cap_w: req.override_cap_w,
+        ack_text: req.ack.clone(),
+        ack_revoke: req.ack_revoke.unwrap_or(false),
+    };
+    let new_fields = c.psu_type.is_some()
+        || c.declared_w.is_some()
+        || c.override_on.is_some()
+        || c.override_cap_w.is_some()
+        || c.ack_text.is_some()
+        || c.ack_revoke;
+    if !new_fields {
+        // Pre-.12 body: {"override_max_w": W} or {} / null to clear.
+        match req.override_max_w {
+            Some(w) if (15.0..=psu::USB_C_DECLARED_MAX_W).contains(&w) => {
+                c.psu_type = Some(psu::PsuType::AftermarketUsbC);
+                c.declared_w = Some(w.max(psu::DECLARED_MIN_W));
+            }
+            Some(_) => return Err(StatusCode::BAD_REQUEST),
+            None => c.psu_type = Some(psu::PsuType::FactoryUsbC),
+        }
+    }
+    Ok(c)
+}
+
+fn psu_status_response(
+    bus_v: Option<f64>,
+    current_a: Option<f64>,
+    power_w: Option<f64>,
+    attached: Option<bool>,
+    detected_ceiling_w: Option<f64>,
+    p: &psu::PsuProfile,
+    l: &psu::PsuLimits,
+) -> PsuStatusResponse {
+    let declared = p.effective_declared_w();
+    PsuStatusResponse {
+        bus_v,
+        current_a,
+        power_w,
+        attached: if p.psu_type.is_usb_c() { attached } else { None },
+        detected_ceiling_w: if p.psu_type.is_usb_c() { detected_ceiling_w } else { None },
+        override_max_w: (p.psu_type != psu::PsuType::FactoryUsbC).then_some(declared),
+        effective_ceiling_w: l.cap_w,
+        psu_type: p.psu_type.as_str().to_string(),
+        declared_w: declared,
+        limits: PsuLimitsView {
+            cap_w: l.cap_w,
+            trip_w: l.trip_w,
+            rail_max_mv: l.rail_max_mv,
+            base_max_mhz: l.base_max_mhz,
+            rail_safe_max_mv: l.rail_safe_max_mv,
+            base_safe_max_mhz: l.base_safe_max_mhz,
+            hard_power_w: l.hard_power_w,
+            hard_rail_mv: l.hard_rail_mv,
+            hard_base_mhz: l.hard_base_mhz,
+            backstop_temp_c: l.backstop_temp_c,
+        },
+        override_state: PsuOverrideView {
+            on: p.override_on,
+            acked: p.acked(),
+            active: p.override_active(),
+            cap_w: p.override_cap_w,
+            acked_at: p.ack.map(|a| a.at_unix),
+            last_revert: p.last_revert.map(|(r, _)| r.as_str().to_string()),
+            last_revert_at: p.last_revert.map(|(_, t)| t),
+        },
     }
 }
 
@@ -2863,13 +2988,15 @@ mod tests {
             validate_board_tuning(&tuning_req(Some([500, 490, 510, 520]), None)),
             Err(StatusCode::BAD_REQUEST)
         );
-        // Voltage outside Canaan's rail range [3200, 3990].
+        // Voltage outside the hard rail range [3200, 4200]. 3991..=4200
+        // passes here; the power-input gate decides (403 without override).
         assert_eq!(
             validate_board_tuning(&tuning_req(None, Some(3199))),
             Err(StatusCode::BAD_REQUEST)
         );
+        assert_eq!(validate_board_tuning(&tuning_req(None, Some(4198))), Ok(()));
         assert_eq!(
-            validate_board_tuning(&tuning_req(None, Some(crate::board::a3197s::RAIL_MAX_MV + 1))),
+            validate_board_tuning(&tuning_req(None, Some(psu::OVERRIDE_RAIL_LIMIT_MV + 1))),
             Err(StatusCode::BAD_REQUEST)
         );
         // Forbidden voltage grid point (3600 mV).
@@ -2879,6 +3006,36 @@ mod tests {
                 Err(StatusCode::BAD_REQUEST)
             );
         }
+    }
+
+    #[test]
+    fn psu_request_parses_new_and_legacy_bodies() {
+        let r = PsuOverrideRequest {
+            psu_type: Some("direct_dc".into()),
+            declared_w: Some(150.0),
+            ..Default::default()
+        };
+        let c = psu_change_from_request(&r).unwrap();
+        assert_eq!(c.psu_type, Some(psu::PsuType::DirectDc));
+        assert_eq!(c.declared_w, Some(150.0));
+        let bad = PsuOverrideRequest { psu_type: Some("atx".into()), ..Default::default() };
+        assert_eq!(psu_change_from_request(&bad).err(), Some(StatusCode::BAD_REQUEST));
+        // Pre-.12 {"override_max_w": 120} is an Aftermarket USB-C 120 W.
+        let legacy = PsuOverrideRequest { override_max_w: Some(120.0), ..Default::default() };
+        let c = psu_change_from_request(&legacy).unwrap();
+        assert_eq!((c.psu_type, c.declared_w), (Some(psu::PsuType::AftermarketUsbC), Some(120.0)));
+        // Old 200 W overrides are refused now: USB-C stops at 140 W.
+        let legacy = PsuOverrideRequest { override_max_w: Some(200.0), ..Default::default() };
+        assert_eq!(psu_change_from_request(&legacy).err(), Some(StatusCode::BAD_REQUEST));
+        // {} clears to the factory adapter.
+        let c = psu_change_from_request(&PsuOverrideRequest::default()).unwrap();
+        assert_eq!(c.psu_type, Some(psu::PsuType::FactoryUsbC));
+    }
+
+    #[test]
+    fn psu_ack_required_is_403_with_error_code() {
+        let r = ack_required();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

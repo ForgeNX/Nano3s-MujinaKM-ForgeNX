@@ -1147,25 +1147,26 @@
   </div>
 
   <!-- PSU Delivery & Overclock -->
-  <div class="sec" id="psuDeliverySec" style="margin-top:18px">Power Delivery & Overclock<span class="sec-sub">Input power supply limits & continuous VRM headroom</span></div>
+  <div class="sec" id="psuDeliverySec" style="margin-top:18px">Power input<span class="sec-sub">what feeds the board · watt cap and trip</span></div>
   <div class="card" id="psuDeliveryCard" style="max-width:560px">
     <div class="note" id="psuCurStatus">Detecting power supply contract…</div>
     <div class="row" style="margin-top:10px">
-      <label for="psuModeSelect">Power Profile</label>
+      <label for="psuModeSelect">PSU type</label>
       <select id="psuModeSelect" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
-        <option value="stock">Factory USB-PD (130W cap)</option>
-        <option value="custom">Mean Well / Custom DC (Overclock Bypass)</option>
+        <option value="factory_usb_c">Factory USB-C (140 W)</option>
+        <option value="aftermarket_usb_c">Aftermarket USB-C (declared W)</option>
+        <option value="direct_dc">Direct DC (non-USB-C, declared W)</option>
       </select>
     </div>
     <div class="row" id="psuCustomRow" style="display:none;margin-top:10px">
-      <label for="psuCustomInput">Board Power Ceiling <small style="color:var(--dim)">Watts (50–140W)</small></label>
-      <input type="number" id="psuCustomInput" name="psu_power_w" min="50" max="140" step="1" value="135" autocomplete="off" style="width:90px">
+      <label for="psuCustomInput">Declared supply rating <small style="color:var(--dim)" id="psuCustomRange">W from the label (40–140)</small></label>
+      <input type="number" id="psuCustomInput" name="psu_power_w" min="40" max="140" step="1" value="120" autocomplete="off" style="width:90px">
     </div>
     <div id="psuOverclockWarning" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(255,170,0,0.12);border:1px solid rgba(255,170,0,0.3);color:var(--amber,#ffaa00);font-size:12px;line-height:1.4">
-      ⚠️ <strong>Overclock / Headroom Warning:</strong> Sets the board ceiling yourself instead of the factory 130&nbsp;W cap. Requires a high-grade 140W+ GaN adapter or a dedicated Mean Well DC power supply (e.g. 24–28V via XT30). Board VRM ceiling (140W) and thermal trip backstops remain permanently enforced.
+      Cap 0.93× and trip 0.98× of the declared rating (USB-C never above 140 W). The 97&nbsp;°C backstop and 160&nbsp;W hard ceiling always apply. The <strong>PSU override</strong> (use at your own risk) is under <a href="/tuning#psuHeading" style="color:inherit">Advanced tuning → Power input</a>.
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
-      <button class="btn pri wbtn" id="psuApplyBtn" type="button">Apply Power Profile</button>
+      <button class="btn pri wbtn" id="psuApplyBtn" type="button">Save power input</button>
     </div>
     <div class="msg" id="psuMsg"></div>
   </div>
@@ -2647,8 +2648,9 @@ const NERDQX_PSU_PRESETS = [
 ];
 
 const NANO3S_PSU_PRESETS = [
-  ['stock', 'Factory USB-PD (130W cap)'],
-  ['custom', 'Mean Well / Custom DC (Overclock Bypass)'],
+  ['factory_usb_c', 'Factory USB-C (140 W)'],
+  ['aftermarket_usb_c', 'Aftermarket USB-C (declared W)'],
+  ['direct_dc', 'Direct DC (non-USB-C, declared W)'],
 ];
 
 let PSU_IS_NERDQX = false;
@@ -2690,26 +2692,23 @@ async function loadPsuConfig() {
     PSU_IS_NERDQX = false;
     setPsuSelectOptions(NANO3S_PSU_PRESETS);
 
+    const type = d.psu_type || (d.override_max_w != null ? 'aftermarket_usb_c' : 'factory_usb_c');
+    const L = d.limits || {};
+    const o = d.override || {};
     const bus = d.bus_v != null ? d.bus_v.toFixed(1) + ' V' : 'unknown';
-    const detected = d.detected_ceiling_w != null ? d.detected_ceiling_w + ' W' : 'none';
-    const eff = d.effective_ceiling_w != null ? (typeof d.effective_ceiling_w === 'number' ? d.effective_ceiling_w.toFixed(0) : d.effective_ceiling_w) + ' W' : '130 W';
-    const ov = d.override_max_w;
     PSU_CEILING_W = typeof d.effective_ceiling_w === 'number' ? d.effective_ceiling_w : null;
-    // Power target input: up to the active ceiling, never past the 137 W trip.
-    $('tunePowerTarget').max = String(Math.min(PSU_CEILING_W != null ? PSU_CEILING_W : 130, 137));
-
-    $('psuCurStatus').innerHTML = 'Rail: <strong>' + bus + '</strong> · Detected PD: <strong>' + detected + '</strong> · Active Ceiling: <strong>' + eff + '</strong>';
-
-    if (ov == null) {
-      $('psuModeSelect').value = 'stock';
-      show('psuCustomRow', false);
-      show('psuOverclockWarning', false);
-    } else {
-      $('psuModeSelect').value = 'custom';
-      show('psuCustomRow', true);
-      $('psuCustomInput').value = ov;
-      show('psuOverclockWarning', true);
-    }
+    // Power target input: up to the active cap (the trip is enforced in firmware).
+    $('tunePowerTarget').max = String(PSU_CEILING_W != null ? PSU_CEILING_W : 130);
+    const parts = ['Rail: <strong>' + bus + '</strong>'];
+    if (type !== 'direct_dc') parts.push('PD contract: <strong>' + (d.detected_ceiling_w != null ? d.detected_ceiling_w + ' W' : 'none') + '</strong>');
+    else parts.push('Measured: <strong>' + (d.power_w != null ? d.power_w.toFixed(1) + ' W' : '—') + '</strong>');
+    const capW = L.cap_w != null ? L.cap_w : PSU_CEILING_W;
+    parts.push((L.trip_w != null ? 'Cap / trip: <strong>' + capW.toFixed(0) + ' / ' + L.trip_w.toFixed(0) : 'Cap: <strong>' + (capW != null ? capW.toFixed(0) : '—')) + ' W</strong>');
+    if (o.active) parts.push('<strong style="color:var(--amber,#ffaa00)">PSU override ON</strong>');
+    $('psuCurStatus').innerHTML = parts.join(' · ');
+    $('psuModeSelect').value = type;
+    syncPsuMode();
+    if (type !== 'factory_usb_c' && document.activeElement !== $('psuCustomInput')) $('psuCustomInput').value = d.declared_w;
   } catch (e) {
     show('psuDeliverySec', false);
     show('psuDeliveryCard', false);
@@ -2723,13 +2722,12 @@ function syncPsuMode() {
     show('psuOverclockWarning', mode === '1B' || mode === '4A');
     return;
   }
-  if (mode === 'stock') {
-    show('psuCustomRow', false);
-    show('psuOverclockWarning', false);
-  } else if (mode === 'custom') {
-    show('psuCustomRow', true);
-    show('psuOverclockWarning', true);
-  }
+  const declared = mode !== 'factory_usb_c';
+  show('psuCustomRow', declared);
+  show('psuOverclockWarning', declared);
+  const hi = mode === 'direct_dc' ? 160 : 140;
+  $('psuCustomInput').max = String(hi);
+  $('psuCustomRange').textContent = 'W from the label (40–' + hi + ')';
 }
 
 async function applyPsuProfile() {
@@ -2754,24 +2752,22 @@ async function applyPsuProfile() {
     }
     return;
   }
-  let target = null;
-  if (mode === 'stock') {
-    target = null;
-  } else if (mode === 'custom') {
+  const body = { psu_type: mode };
+  if (mode !== 'factory_usb_c') {
+    const hi = mode === 'direct_dc' ? 160 : 140;
     const val = parseFloat($('psuCustomInput').value);
-    if (isNaN(val) || val < 50 || val > 140) {
-      setMsg('psuMsg', 'Board power ceiling must be between 50 and 140 W');
+    if (isNaN(val) || val < 40 || val > hi) {
+      setMsg('psuMsg', 'Declared rating must be between 40 and ' + hi + ' W');
       return;
     }
-    target = val;
+    body.declared_w = val;
   }
-
-  setMsg('psuMsg', 'Applying power profile…');
+  setMsg('psuMsg', 'Saving power input…');
   lockWrites();
   try {
-    await sendJson('PATCH', '/api/v0/boards/' + encodeURIComponent(name) + '/psu', { override_max_w: target });
-    const label = mode === 'stock' ? 'Factory 130W cap' : target + 'W Custom Ceiling';
-    setMsg('psuMsg', 'Power profile saved ✓ (' + label + ')', true);
+    await sendJson('PATCH', '/api/v0/boards/' + encodeURIComponent(name) + '/psu', body);
+    const label = NANO3S_PSU_PRESETS.find(p => p[0] === mode)[1].replace('declared W', (body.declared_w || '') + ' W');
+    setMsg('psuMsg', 'Power input saved ✓ (' + label + ')', true);
     setTimeout(loadPsuConfig, 1500);
     if (typeof pollOwnerTune === 'function') setTimeout(pollOwnerTune, 1500);
   } catch (e) {

@@ -47,6 +47,7 @@ use super::nano3s_auto_tune::{self as auto_tune, AutoTune, AutoTuneCmd, TuneChoi
 use super::nano3s_chip_tuner::{ChipGoal, ChipMetrics, ChipPhase, ChipTuner, ChipTunerConfig};
 use super::nano3s_auto_tune::ChipTuneStatus;
 use super::nano3s_canaan::{self as canaan, RailStepper};
+use super::nano3s_psu as psu;
 use super::nano3s_tuner_core::{SearchMemory, TuneProfile, TuneSetpoint, TuneTarget};
 use super::{BackplaneConnector, BoardInfo, VirtualBoardDescriptor};
 use crate::api_client::types::{
@@ -1313,59 +1314,61 @@ fn pd_ceiling_w_for_voltage(bus_v: f64) -> f64 {
     }
 }
 
-/// User-overridable PSU capability cap, for when auto-detection (see
-/// [`pd_ceiling_w_for_voltage`]) is unavailable or wrong for a
-/// particular charger. `None` (the default/cleared state) means "trust
-/// auto-detection." Persisted so it survives reboots, same pattern as
-/// [`TUNING_CONF_PATH`].
-const PSU_CONF_PATH: &str = "/data/userconfig/psu.conf";
-
-fn load_psu_override_w() -> Option<f64> {
-    let contents = std::fs::read_to_string(PSU_CONF_PATH).ok()?;
-    contents
-        .lines()
-        .find_map(|line| line.strip_prefix("override_max_w="))
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|w| w.is_finite() && *w > 0.0)
+/// Live power-input snapshot for `GET /api/v0/boards/{name}/psu` and
+/// `/system`: a fresh INA226 / HUSB238A read plus the persisted profile
+/// (`psu.conf`, see [`psu`]). Polled infrequently by the dashboard.
+#[derive(Clone, Debug)]
+pub(crate) struct PowerInputStatus {
+    pub bus_v: Option<f64>,
+    pub current_a: Option<f64>,
+    pub power_w: Option<f64>,
+    pub attached: Option<bool>,
+    /// USB-C PD contract classified from the bus voltage (USB-C types).
+    pub detected_ceiling_w: Option<f64>,
+    pub profile: psu::PsuProfile,
+    pub limits: psu::PsuLimits,
 }
 
-fn write_psu_override_w(override_max_w: Option<f64>) {
-    let out = match override_max_w {
-        Some(w) => format!("override_max_w={w}\n"),
-        None => String::new(),
-    };
-    let tmp_path = format!("{PSU_CONF_PATH}.tmp");
-    if let Err(e) = std::fs::write(&tmp_path, out) {
-        eprintln!("[nano3s] failed to write {tmp_path}: {e}");
-        return;
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, PSU_CONF_PATH) {
-        eprintln!("[nano3s] failed to rename {tmp_path} to {PSU_CONF_PATH}: {e}");
-    }
-}
-
-/// Snapshot for `GET /api/v0/boards/{name}/psu` -- a fresh on-demand
-/// read (both I2C reads, plus the persisted override file), not the
-/// worker loop's cached tick, since this endpoint is polled
-/// infrequently by the dashboard and a fresh read costs one `i2cget`
-/// round-trip either way.
-pub(crate) fn read_psu_status() -> (Option<f64>, Option<bool>, Option<f64>, Option<f64>, f64) {
-    let (bus_v, _current_a, _power_w) = read_power_estimate();
-    let bus_v = if bus_v > 0.0 { Some(bus_v) } else { None };
-    let attached = read_pd_attached();
-    let detected_ceiling_w = bus_v.map(pd_ceiling_w_for_voltage).filter(|w| w.is_finite());
-    let override_max_w = load_psu_override_w();
-    let effective_ceiling_w = if let Some(override_w) = override_max_w.filter(|w| w.is_finite() && *w > 0.0) {
-        // Explicit continuous power ceiling override (e.g. 130W Aggressive, 140W Mean Well)
-        override_w.clamp(40.0, 140.0)
+pub(crate) fn read_power_input() -> PowerInputStatus {
+    let (bus_v, current_a, power_w) = read_power_estimate();
+    let has = bus_v > 0.0;
+    let profile = psu::current();
+    let detected_ceiling_w = if has {
+        Some(pd_ceiling_w_for_voltage(bus_v)).filter(|w| w.is_finite())
     } else {
-        // Same ceiling the worker hands the tuner: 130 W on the 140 W EPR
-        // contract (or with no reading), 80 % of smaller PD contracts.
-        let pd = detected_ceiling_w.unwrap_or(f64::INFINITY);
-        let safety = POWER_TARGET_SAFETY_W.min(pd - PD_CEILING_MARGIN_W);
-        auto_tune::auto_tune_power_ceiling(pd, safety) as f64
+        None
     };
-    (bus_v, attached, detected_ceiling_w, override_max_w, effective_ceiling_w)
+    let pd = if profile.psu_type == psu::PsuType::FactoryUsbC {
+        detected_ceiling_w.unwrap_or(f64::INFINITY)
+    } else {
+        f64::NAN
+    };
+    let limits = profile.limits(pd);
+    PowerInputStatus {
+        bus_v: has.then_some(bus_v),
+        current_a: has.then_some(current_a),
+        power_w: has.then_some(power_w),
+        attached: if profile.psu_type.is_usb_c() { read_pd_attached() } else { None },
+        detected_ceiling_w,
+        profile,
+        limits,
+    }
+}
+
+/// Contract the API checks manual setpoints against (factory type only).
+pub(crate) fn pd_contract_for_gate() -> f64 {
+    if psu::current().psu_type != psu::PsuType::FactoryUsbC {
+        return f64::NAN;
+    }
+    let (bus_v, _, _) = read_power_estimate();
+    if bus_v > 0.0 { pd_ceiling_w_for_voltage(bus_v) } else { f64::INFINITY }
+}
+
+/// Pre-.12 tuple view: (bus V, attached, detected contract W, declared W, cap W).
+pub(crate) fn read_psu_status() -> (Option<f64>, Option<bool>, Option<f64>, Option<f64>, f64) {
+    let s = read_power_input();
+    let declared = (s.profile.psu_type != psu::PsuType::FactoryUsbC).then(|| s.profile.effective_declared_w());
+    (s.bus_v, s.attached, s.detected_ceiling_w, declared, s.limits.cap_w)
 }
 
 /// Snapshot for `GET /api/v0/boards/{name}/autotune-hashrate` -- reads
@@ -2078,20 +2081,6 @@ pub(crate) fn write_autotune_hashrate_command(target_ths: Option<f64>) -> std::i
             persist_autotune_hashrate_target(None);
             "autotune_hashrate:off".to_string()
         }
-    };
-    queue_control(&body)
-}
-
-/// Live-edits the manual PSU capability override -- see
-/// `pd_ceiling_w_for_voltage`'s doc comment for the auto-detection this
-/// overrides. `Some(w)` forces the PD contract ceiling used by the
-/// power-target safety trip to `w` watts (still bounded by
-/// `POWER_TARGET_SAFETY_W`, never raised above it); `None` reverts to
-/// trusting the INA226 bus-voltage classification.
-pub(crate) fn write_psu_override_command(override_max_w: Option<f64>) -> std::io::Result<()> {
-    let body = match override_max_w {
-        Some(w) => format!("psu_override:{w}"),
-        None => "psu_override:off".to_string(),
     };
     queue_control(&body)
 }
@@ -3201,6 +3190,12 @@ fn rail_seed(read_back: bool) {
 
 /// Queues a rail target; returns 0 like the IPC call it replaces.
 fn rail_request(mv: i32) -> i32 {
+    // 3990 mV unless the acknowledged PSU override is on (then 4198).
+    let clamped = psu::clamp_rail_mv(&psu::current(), mv);
+    if clamped != mv {
+        eprintln!("[nano3s] rail: request {mv} mV clamped to {clamped} mV (power input profile)");
+    }
+    let mv = clamped;
     let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
     let r = g.get_or_insert_with(|| RailStepper::new(canaan::RTOS_BRINGUP_MV));
     r.request(mv);
@@ -3398,8 +3393,19 @@ fn run_worker(
         persisted_tuning.voltage_mv,
         NANO3S_PLL_FREQ_TARGET,
     );
+    // A point above the factory envelope (rail > 3990 mV, base > 432 MHz)
+    // only comes back at boot while the acknowledged PSU override is on.
+    let (startup_pll_freq, startup_voltage_mv) = if psu::current().override_active() {
+        (startup_pll_freq, startup_voltage_mv)
+    } else {
+        let f = psu::safe_domains(startup_pll_freq);
+        let v = startup_voltage_mv.map(|v| v.min(psu::SAFE_RAIL_MAX_MV as _));
+        if f != startup_pll_freq || v != startup_voltage_mv {
+            eprintln!("[nano3s] psu: saved point {startup_pll_freq:?} @ {startup_voltage_mv:?} mV is above the factory envelope without the override; starting at {f:?} @ {v:?} mV");
+        }
+        (f, v)
+    };
     let mut chip_offset_mhz: [i16; CHIP_COUNT] = persisted_tuning.chip_offset_mhz.unwrap_or_default();
-    let mut psu_override_max_w = load_psu_override_w();
     let mut last_pd_ceiling_logged_w: Option<f64> = None;
 
     // Clock waiting for the rail to finish climbing (Canaan vf_step_toward:
@@ -3509,6 +3515,9 @@ fn run_worker(
     };
     let mut last_effective_safety_w: f64 = POWER_TARGET_SAFETY_W;
     let mut psu_over_ticks: u32 = 0;
+    // PSU override guard (chip fault watch) and the all-modes 97 C backstop.
+    let mut chip_fault_watch = psu::ChipFaultWatch::default();
+    let mut next_backstop_check = std::time::Instant::now();
     // `resume_from_idle()` re-powers and re-enumerates the chain, which
     // lands back at rtos_core's ~100MHz cold bring-up default. Track what
     // was actually last applied via a `tune:` command (defaulting to the
@@ -4116,23 +4125,31 @@ fn run_worker(
                 }
             }
             Some(s) if s.starts_with("psu_override:") => {
+                // Pre-.12 directive: a bare watt figure means an
+                // Aftermarket USB-C supply of that rating; "off" means the
+                // factory adapter. The API now writes the profile directly.
                 let v = &s["psu_override:".len()..];
-                if v == "off" {
-                    psu_override_max_w = None;
-                    write_psu_override_w(None);
-                    last_pd_ceiling_logged_w = None;
-                    eprintln!("[nano3s] psu-override: cleared, trusting auto-detected PD ceiling");
+                let res = if v == "off" {
+                    psu::update(|p| {
+                        p.psu_type = psu::PsuType::FactoryUsbC;
+                        p.declared_w = None;
+                    })
                 } else {
                     match v.parse::<f64>() {
-                        Ok(w) if w.is_finite() && w > 0.0 => {
-                            psu_override_max_w = Some(w);
-                            write_psu_override_w(Some(w));
-                            last_pd_ceiling_logged_w = None;
-                            eprintln!("[nano3s] psu-override: manual ceiling set to {w:.1}W via dashboard/API");
+                        Ok(w) if w.is_finite() && w > 0.0 => psu::update(|p| {
+                            p.psu_type = psu::PsuType::AftermarketUsbC;
+                            p.declared_w = Some(w.clamp(psu::DECLARED_MIN_W, psu::USB_C_DECLARED_MAX_W));
+                        }),
+                        _ => {
+                            eprintln!("[nano3s] malformed psu_override directive: {s}");
+                            Ok(psu::current())
                         }
-                        Ok(w) => eprintln!("[nano3s] invalid non-finite/non-positive psu_override directive: {w}"),
-                        Err(_) => eprintln!("[nano3s] malformed psu_override directive: {s}"),
                     }
+                };
+                last_pd_ceiling_logged_w = None;
+                match res {
+                    Ok(p) => eprintln!("[nano3s] psu: profile {} declared={:?} (legacy directive)", p.psu_type.as_str(), p.declared_w),
+                    Err(e) => eprintln!("[nano3s] psu: could not save {}: {e}", psu::PSU_CONF_PATH),
                 }
             }
             Some(s) if s.starts_with("temp_target:") => {
@@ -4484,22 +4501,20 @@ fn run_worker(
             // PSU_CONF_PATH when auto-detection is unavailable/wrong.
             // Only ever tightens the existing POWER_TARGET_SAFETY_W
             // trip, never loosens it.
-            let (tuner_power_ceiling_w, effective_safety_w) = if let Some(override_w) = psu_override_max_w {
-                // The override is the user's chosen board ceiling: the tuner may
-                // use all of it (a power target holds its mean 1-3 % under).
-                // Hard safety trip sits 3 % above the user setting (144.2 W at 140 W)
-                // so normal instantaneous switching ripples don't trip an emergency backoff.
-                let ceiling = (override_w as f32).clamp(40.0, 140.0);
-                let safety = (override_w * 1.03).clamp(40.0, 150.0);
-                (ceiling, safety)
+            let psu_profile = psu::current();
+            let pd_contract_w = pd_ceiling_w_for_voltage(last_bus_v);
+            let psu_limits = psu_profile.limits(if psu_profile.psu_type == psu::PsuType::FactoryUsbC {
+                pd_contract_w
             } else {
-                let pd_contract = pd_ceiling_w_for_voltage(last_bus_v);
-                let safety = POWER_TARGET_SAFETY_W.min(pd_contract - PD_CEILING_MARGIN_W);
-                let ceiling = auto_tune::auto_tune_power_ceiling(pd_contract, safety);
-                (ceiling, safety)
+                f64::NAN
+            });
+            let tuner_power_ceiling_w = psu_limits.cap_w as f32;
+            let effective_safety_w = psu_limits.trip_w.min(psu::HARD_POWER_W);
+            let pd_ceiling_w = if psu_profile.psu_type == psu::PsuType::FactoryUsbC {
+                pd_contract_w
+            } else {
+                psu_profile.effective_declared_w()
             };
-            let pd_ceiling_w = psu_override_max_w
-                .unwrap_or_else(|| pd_ceiling_w_for_voltage(last_bus_v));
             if pd_ceiling_w.is_finite()
                 && last_pd_ceiling_logged_w != Some(pd_ceiling_w)
                 && pd_ceiling_w - PD_CEILING_MARGIN_W < POWER_TARGET_SAFETY_W
@@ -4508,6 +4523,91 @@ fn run_worker(
                     "[nano3s] PSU: bus={last_bus_v:.2}V -> detected contract ceiling={pd_ceiling_w:.0}W (below the {POWER_TARGET_SAFETY_W:.0}W design ceiling -- capping power-target safety trip to {effective_safety_w:.0}W)"
                 );
                 last_pd_ceiling_logged_w = Some(pd_ceiling_w);
+            }
+
+            // PSU override guard (ixcanaan.12): a power trip, the 97 C
+            // backstop or a chip fault while the override is on turns it
+            // off, clears the acknowledgment and drops back to the factory
+            // envelope -- clock first, then the rail (26 mV steps).
+            let chip_fault = if psu_profile.override_active() {
+                let n = (st.chip_count as usize).min(NANO3S_STATUS_MAX_CHIPS);
+                let rates: Vec<(f32, f32)> = st.chips[..n].iter().map(|c| (c.ghsspd, c.spd_dh)).collect();
+                chip_fault_watch.tick(&rates, CHIP_COUNT)
+            } else {
+                chip_fault_watch.reset();
+                false
+            };
+            if let Some(reason) = psu::revert_reason(
+                psu_profile.override_active(),
+                power_w,
+                effective_safety_w,
+                st.temp_max as f64,
+                chip_fault,
+            ) {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if let Err(e) = psu::update(|p| p.revert(reason, now_unix)) {
+                    eprintln!("[nano3s] psu: could not save {}: {e}", psu::PSU_CONF_PATH);
+                }
+                chip_fault_watch.reset();
+                eprintln!(
+                    "[nano3s] PSU OVERRIDE REVERTED ({}): power={power_w:.1}W trip={effective_safety_w:.1}W tmax={:.1}C -> factory envelope",
+                    reason.as_str(),
+                    st.temp_max
+                );
+                let safe = psu::safe_domains(last_applied_pll_freq);
+                if safe != last_applied_pll_freq {
+                    let rc = unsafe { nano3s_ipc_set_mode(safe.as_ptr(), 0) };
+                    if rc != 0 {
+                        eprintln!("[nano3s] psu revert: nano3s_ipc_set_mode failed");
+                    } else {
+                        pending_mode = None;
+                        last_applied_pll_freq = safe;
+                        fit_pll0_target = safe[0];
+                        temp_throttle_base_freq = safe;
+                        psu_ceiling_freq = safe;
+                    }
+                }
+                let safe_mv = psu::SAFE_RAIL_MAX_MV as i32;
+                let over_rail = rail_target().is_some_and(|t| t > safe_mv) || rail_current().is_some_and(|c| c > safe_mv);
+                if over_rail {
+                    rail_request(safe_mv);
+                    last_applied_voltage_mv = Some(safe_mv);
+                }
+                persist_tuning_set(
+                    Some(last_applied_pll_freq),
+                    last_applied_voltage_mv.map(|v| v.min(safe_mv).max(0) as u32),
+                    None,
+                    None,
+                );
+            }
+
+            // All-modes 97 C backstop. AutoTune and the hashrate search
+            // apply their own; this covers manual and preset operation.
+            let backstop_now = std::time::Instant::now();
+            if (st.temp_max as f64) >= psu::BACKSTOP_TEMP_C
+                && !auto_tuner.is_enabled()
+                && autotune_hashrate_target_ths.is_none()
+                && backstop_now >= next_backstop_check
+            {
+                let f = auto_tune::backstop_freqs(last_applied_pll_freq);
+                if f != last_applied_pll_freq {
+                    let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+                    if rc == 0 {
+                        eprintln!(
+                            "[nano3s] backstop: tmax {:.1}C >= {:.0}C -- clock {last_applied_pll_freq:?} -> {f:?}",
+                            st.temp_max,
+                            psu::BACKSTOP_TEMP_C
+                        );
+                        pending_mode = None;
+                        last_applied_pll_freq = f;
+                        temp_throttle_base_freq = f;
+                        psu_ceiling_freq = f;
+                    }
+                }
+                next_backstop_check = backstop_now + TEMP_TARGET_CHECK_INTERVAL;
             }
 
             // Unconditional PD-ceiling hard trip -- fires even with no

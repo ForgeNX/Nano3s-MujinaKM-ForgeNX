@@ -216,41 +216,108 @@ pub struct FanCurveResponse {
     pub points: Vec<FanCurvePoint>,
 }
 
-/// Request body for `PATCH /api/v0/boards/{name}/psu`.
+/// Request body for `PATCH /api/v0/boards/{name}/psu` (power input).
 ///
-/// Sets a manual override for the USB-C PD power-contract ceiling used
-/// by the power-target safety trip. `override_max_w: null`/absent
-/// clears the override, reverting to auto-detection from the measured
-/// INA226 bus voltage. The override can only ever tighten the existing
-/// hardware ceiling, never loosen it.
+/// Every field is optional; only the ones present change.
+/// - `psu_type`: `factory_usb_c`, `aftermarket_usb_c` or `direct_dc`.
+/// - `declared_w`: the supply's continuous rating (Aftermarket USB-C
+///   40-140 W, Direct DC 40-160 W). Cap = 0.93 x W, trip = 0.98 x W.
+/// - `override`: the PSU override switch. Turning it on needs the typed
+///   acknowledgment `ack: "I ACCEPT"` (now or stored earlier in psu.conf),
+///   else `403 {"error":"ack_required"}`.
+/// - `override_cap_w`: user watt cap while the override is on (20-160 W,
+///   at most 137 W on USB-C types).
+/// - `ack_revoke: true` forgets the stored acknowledgment (and turns the
+///   override off).
+/// - `override_max_w` (pre-.12): a figure means an Aftermarket USB-C supply
+///   of that rating; `null` with no other field means the factory adapter.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 pub struct PsuOverrideRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_max_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psu_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_w: Option<f64>,
+    #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
+    pub override_on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_cap_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack_revoke: Option<bool>,
+}
+
+/// Limits in force for the current power-input profile.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
+pub struct PsuLimitsView {
+    pub cap_w: f64,
+    pub trip_w: f64,
+    pub rail_max_mv: u32,
+    pub base_max_mhz: u32,
+    pub rail_safe_max_mv: u32,
+    pub base_safe_max_mhz: u32,
+    pub hard_power_w: f64,
+    pub hard_rail_mv: u32,
+    pub hard_base_mhz: u32,
+    pub backstop_temp_c: f64,
+}
+
+/// PSU override state.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
+pub struct PsuOverrideView {
+    /// Switch position (only effective when `acked`).
+    pub on: bool,
+    /// A current `I ACCEPT` acknowledgment is stored.
+    pub acked: bool,
+    /// Override on and acknowledged.
+    pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap_w: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acked_at: Option<u64>,
+    /// Last automatic revert: `power_trip`, `thermal` or `chip_fault`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_revert: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_revert_at: Option<u64>,
 }
 
 /// Response body for `GET /api/v0/boards/{name}/psu`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 pub struct PsuStatusResponse {
-    /// Live USB-C PD input rail voltage (INA226 bus voltage), volts.
-    /// `null` if the sensor couldn't be read.
+    /// Live input voltage (INA226 bus voltage), volts. `null` if unreadable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bus_v: Option<f64>,
-    /// HUSB238A ATTACH bit -- whether a PD contract is currently
-    /// established. `null` if the chip couldn't be read.
+    /// Live input current (INA226), amps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_a: Option<f64>,
+    /// Live input power (INA226), watts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
+    /// HUSB238A ATTACH bit (USB-C types only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attached: Option<bool>,
-    /// Power ceiling classified from `bus_v` alone (see
-    /// `pd_ceiling_w_for_voltage`'s doc comment). `null` if `bus_v` is
-    /// unavailable.
+    /// USB-C PD contract classified from `bus_v` (see
+    /// `pd_ceiling_w_for_voltage`). `null` if `bus_v` is unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detected_ceiling_w: Option<f64>,
-    /// The manual override currently in effect, if any.
+    /// Declared supply rating (Aftermarket / Direct DC); pre-.12 name kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub override_max_w: Option<f64>,
-    /// The ceiling actually enforced by the power-target safety trip:
-    /// `min(POWER_TARGET_SAFETY_W, (override_max_w or detected_ceiling_w) - margin)`.
+    /// Continuous cap in force (W).
     pub effective_ceiling_w: f64,
+    /// `factory_usb_c`, `aftermarket_usb_c` or `direct_dc`.
+    #[serde(default)]
+    pub psu_type: String,
+    /// Declared rating used for the limits (140 for the factory adapter).
+    #[serde(default)]
+    pub declared_w: f64,
+    #[serde(default)]
+    pub limits: PsuLimitsView,
+    #[serde(default, rename = "override")]
+    pub override_state: PsuOverrideView,
 }
 
 /// Request body for `PATCH /api/v0/boards/{name}/autotune-hashrate`.

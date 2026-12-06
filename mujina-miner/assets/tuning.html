@@ -617,6 +617,45 @@ body.station-sample .wrap > .card:not(.kwrap),
   .footer-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:12px 0 4px; }
   .acts { display:flex; gap:8px; margin-left:auto; }
 
+  /* Power input */
+  #psuCard [hidden], .risk-dlg [hidden] { display: none !important; }
+  .psu-types { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .psu-type { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 12px 14px; }
+  .psu-type span { font-size: 11px; letter-spacing: .04em; text-transform: none; color: var(--dim); }
+  .psu-type.on { border-color: var(--cyan); color: var(--cyan); background: rgba(0,240,255,.08); }
+  .psu-declared { margin-top: 14px; }
+  .psu-read, .psu-limits { margin-top: 14px; }
+  .psu-ovr { margin-top: 18px; padding: 14px 16px; border: 1px solid rgba(255,176,0,.35); border-radius: 10px; background: rgba(255,176,0,.05); }
+  .psu-ovr.on { border-color: rgba(255,56,96,.55); background: rgba(255,56,96,.07); }
+  .psu-ovr-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .psu-ovr-title { font-size: 15px; font-weight: 600; margin: 6px 0 2px; color: var(--ink); }
+  .psu-ovr-cap { margin-top: 12px; display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+  .psu-hard { margin: 12px 0 0; padding-left: 18px; font-size: 12px; color: var(--dim); line-height: 1.5; }
+  .psu-revert { margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,56,96,.45); color: var(--red); font-size: 12px; }
+  .btn.link { border: none; background: none; padding: 6px 0; color: var(--dim); text-decoration: underline; }
+  .btn.warn { border-color: var(--amber); color: var(--amber); }
+  .risk-chip { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: .12em; color: #1a0f00; background: var(--amber); }
+  .risk-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(2,3,8,.78); padding: 20px; }
+  .risk-backdrop[hidden] { display: none; }
+  .risk-dlg { width: min(560px, 100%); padding: 22px 24px; border-radius: 12px; border: 1px solid var(--red); background: var(--panel); box-shadow: 0 0 40px rgba(255,56,96,.25); }
+  .risk-dlg h2 { margin: 12px 0 10px; font-size: 19px; color: var(--red); }
+  .risk-open { font-size: 13px; line-height: 1.55; color: var(--ink); margin: 0 0 10px; }
+  .risk-list { margin: 0 0 14px; padding-left: 18px; font-size: 12px; line-height: 1.55; color: var(--dim); }
+  .risk-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+  .risk-dlg input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--ink); font: inherit; letter-spacing: .1em; }
+  .risk-dlg input:focus { outline: none; border-color: var(--red); }
+  .risk-acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  /* zone colouring on the manual sliders */
+  .g-ctrl.zone-caution input[type=range]::-webkit-slider-thumb { background: var(--amber); box-shadow: 0 0 0 4px rgba(255,176,0,.25); }
+  .g-ctrl.zone-blocked input[type=range]::-webkit-slider-thumb { background: var(--red); box-shadow: 0 0 0 4px rgba(255,56,96,.25); }
+  .zone-chip { font-size: 10px; font-weight: 700; letter-spacing: .1em; padding: 3px 7px; border-radius: 999px; white-space: nowrap; }
+  .zone-chip.safe { color: var(--green); border: 1px solid var(--green); }
+  .zone-chip.caution { color: #1a0f00; background: var(--amber); }
+  .zone-chip.blocked { color: #fff; background: var(--red); }
+  .g-ctrl.zone-caution input[type=number] { border-color: var(--amber); color: var(--amber); }
+  .g-ctrl.zone-blocked input[type=number] { border-color: var(--red); color: var(--red); }
+  @media (max-width: 720px) { .psu-types { grid-template-columns: 1fr; } }
 </style>
 <script src="/auth.js"></script>
 </head>
@@ -639,6 +678,84 @@ body.station-sample .wrap > .card:not(.kwrap),
     <a class="menubtn" href="/dashboard#display">Display</a>
     <a class="menubtn" href="/info">Info</a>
   </nav>
+
+  <div class="sec k-sec" id="psuHeading">Power input<span class="sec-sub">what feeds the board · sets the watt cap, the trip and how far manual tuning may go</span></div>
+  <div class="card kwrap" id="psuCard">
+    <div class="psu-types" id="psuTypes" role="radiogroup" aria-label="PSU type">
+      <button type="button" class="btn psu-type" data-type="factory_usb_c" role="radio" aria-checked="true">Factory USB-C<span>140 W · Canaan adapter</span></button>
+      <button type="button" class="btn psu-type" data-type="aftermarket_usb_c" role="radio" aria-checked="false">Aftermarket USB-C<span>declared W · up to 140</span></button>
+      <button type="button" class="btn psu-type" data-type="direct_dc" role="radio" aria-checked="false">Direct DC<span>non-USB-C · declared W · up to 160</span></button>
+    </div>
+    <div class="row psu-declared" id="psuDeclaredRow" hidden>
+      <label for="psuDeclaredW">Declared supply rating <small id="psuDeclaredRange">40–140 W, from the PSU label</small></label>
+      <input type="number" id="psuDeclaredW" min="40" max="140" step="1" placeholder="e.g. 120">
+    </div>
+    <p class="hint" id="psuTypeHint">Canaan’s 28 V / 5 A adapter. Cap 130 W, trip 137 W (or the PD contract, if lower).</p>
+    <div class="g-acts">
+      <span class="unsaved-note" id="psuNote"></span>
+      <button class="btn pri" type="button" id="psuApply">Save power input</button>
+    </div>
+    <dl class="kv psu-read" id="psuReadUsb">
+      <dt>PD contract</dt><dd id="psuPdContract">—</dd>
+      <dt>PD attached</dt><dd id="psuAttached">—</dd>
+      <dt>Bus</dt><dd id="psuBusV">—</dd>
+    </dl>
+    <dl class="kv psu-read" id="psuReadDc" hidden>
+      <dt>Measured (INA226)</dt><dd id="psuDcV">—</dd>
+      <dt>Current</dt><dd id="psuDcA">—</dd>
+      <dt>Power</dt><dd id="psuDcW">—</dd>
+    </dl>
+    <dl class="kv psu-limits">
+      <dt>Watt cap</dt><dd id="psuCap">—</dd>
+      <dt>Trip</dt><dd id="psuTrip">—</dd>
+      <dt>Rail max</dt><dd id="psuRailMax">—</dd>
+      <dt>Base max</dt><dd id="psuBaseMax">—</dd>
+    </dl>
+
+    <div class="psu-ovr" id="psuOvr">
+      <div class="psu-ovr-head">
+        <div>
+          <span class="risk-chip">USE AT YOUR OWN RISK</span>
+          <div class="psu-ovr-title">PSU override</div>
+          <div class="k-meta" id="psuOvrMeta">Runs past the factory envelope: rail to 4198 mV, base to 516 MHz, your own watt cap.</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="psuOvrSwitch" aria-label="PSU override"><span class="slider"></span></label>
+      </div>
+      <div class="row psu-ovr-cap" id="psuOvrCapRow" hidden>
+        <label for="psuOvrCap">Override watt cap <small id="psuOvrCapRange">20–137 W on USB-C</small></label>
+        <input type="number" id="psuOvrCap" min="20" max="137" step="1">
+        <button class="btn warn" type="button" id="psuOvrCapSave">Set cap</button>
+      </div>
+      <ul class="psu-hard" id="psuHard">
+        <li>Hard limits stay on: 97 °C thermal backstop and a 160 W power ceiling (INA226 6 A full scale).</li>
+        <li id="psuHardUsb">USB-C: the 137 W trip stays even with the override on (PD tops out at 28 V / 5 A; Canaan KB-01271 documents melted connectors).</li>
+        <li>A power trip, a thermal event or a chip fault turns the override off, drops back to the safe profile and asks for I ACCEPT again.</li>
+      </ul>
+      <div class="psu-revert" id="psuRevert" hidden></div>
+      <button class="btn link" type="button" id="psuAckRevoke" hidden>Forget my acknowledgment</button>
+    </div>
+    <div class="msg" id="psuMsg"></div>
+  </div>
+
+  <div class="risk-backdrop" id="riskDlg" hidden>
+    <div class="risk-dlg" role="dialog" aria-modal="true" aria-labelledby="riskTitle">
+      <span class="risk-chip">USE AT YOUR OWN RISK</span>
+      <h2 id="riskTitle">Use at your own risk: experts only</h2>
+      <p class="risk-open">The PSU override lets this Nano 3S run beyond what Canaan designed and tested it for: higher rail voltage, higher clocks and a watt cap you choose. That can overheat or permanently damage the hashboard, the regulator, the supply or its cable, and it is not covered by any warranty. Only turn it on if you know your supply, your wiring and your cooling, and you are watching the miner.</p>
+      <ul class="risk-list">
+        <li>Rail up to 4198 mV (26 mV steps, 3600 stays forbidden), base clock up to 516 MHz, watt cap up to <span id="riskCapMax">137</span> W.</li>
+        <li>Still enforced: 97 °C thermal backstop, 160 W hard ceiling<span id="riskUsbLine">, and the 137 W USB-C trip</span>.</li>
+        <li>Auto-revert to the safe profile on a power trip, a thermal event or a chip fault.</li>
+      </ul>
+      <label for="riskAck" class="risk-label">Type <strong>I ACCEPT</strong> to continue</label>
+      <input type="text" id="riskAck" autocomplete="off" spellcheck="false" placeholder="I ACCEPT">
+      <div class="risk-acts">
+        <button class="btn" type="button" id="riskCancel">Cancel</button>
+        <button class="btn danger" type="button" id="riskEnable" disabled>Enable at my own risk</button>
+      </div>
+      <div class="msg" id="riskMsg"></div>
+    </div>
+  </div>
 
   <div class="sec k-sec" id="factoryHeading">Factory presets<span class="sec-sub">Canaan Low / Mid / High rows · clock + power target · voltage is the FIT seed</span></div>
   <div class="card kwrap" id="factoryTune">
@@ -665,20 +782,22 @@ body.station-sample .wrap > .card:not(.kwrap),
     <div class="g-row">
       <label for="gtMhz">Base frequency</label>
       <div class="g-ctrl">
-        <input type="range" id="gtMhz" min="174" max="516" step="1" value="302">
+        <input type="range" id="gtMhz" class="zoned" min="174" max="516" step="1" value="302">
         <input type="number" id="gtMhzNum" min="174" max="516" step="1" value="302">
         <span class="g-unit">MHz</span>
+        <span class="zone-chip safe" id="gtMhzZone">SAFE</span>
       </div>
-      <p class="hint">6 MHz steps from Low/Mid/High (174 / 302 / 396), 174–516 MHz. Mid’s official 302 is a legal base — it is not on the 174+6n line.</p>
+      <p class="hint" id="gtMhzHint">6 MHz steps from Low/Mid/High (174 / 302 / 396). Up to 432 MHz on any supply; 438–516 MHz needs the PSU override. Mid’s official 302 is a legal base — it is not on the 174+6n line.</p>
     </div>
     <div class="g-rail" id="railStrip">
       <label for="gtMv">Rail voltage (shared, 12 chips in series)</label>
       <div class="g-ctrl">
-        <input type="range" id="gtMv" min="3200" max="3990" step="1" value="3834">
-        <input type="number" id="gtMvNum" min="3200" max="3990" step="1" value="3834">
+        <input type="range" id="gtMv" class="zoned" min="3200" max="4198" step="1" value="3834">
+        <input type="number" id="gtMvNum" min="3200" max="4198" step="1" value="3834">
         <span class="g-unit">mV</span>
+        <span class="zone-chip safe" id="gtMvZone">SAFE</span>
       </div>
-      <p class="hint" id="gtMvHint">26 mV steps, 3210–3990 mV (3200 Low seed allowed). 3600 is forbidden. Commanded value — the DC-DC is write-only.</p>
+      <p class="hint" id="gtMvHint">26 mV steps, 3210–3990 mV (3200 Low seed allowed); 4016–4198 mV needs the PSU override. 3600 is forbidden. Commanded value — the DC-DC is write-only.</p>
     </div>
     <div class="g-acts">
       <span class="unsaved-note" id="gtNote"></span>
@@ -716,26 +835,6 @@ body.station-sample .wrap > .card:not(.kwrap),
     <div class="msg" id="stMsg"></div>
   </div>
 
-
-  <div class="sec">USB-C PD Input<span class="sec-sub">what the connected PSU is actually delivering</span></div>
-  <div class="card">
-    <dl class="kv">
-      <dt>Bus Voltage</dt><dd id="psuBusV">—</dd>
-      <dt>PD Attached</dt><dd id="psuAttached">—</dd>
-      <dt>Detected Contract</dt><dd id="psuDetected">—</dd>
-      <dt>Effective Ceiling</dt><dd id="psuEffective">—</dd>
-      <dt>Manual Override</dt><dd id="psuOverride">—</dd>
-    </dl>
-    <div class="row" style="margin-top:16px">
-      <label for="psuOverrideInput">Override Max Watts <small>(blank = trust auto-detection)</small></label>
-      <input type="number" id="psuOverrideInput" placeholder="e.g. 100" min="15" max="140" step="1">
-    </div>
-    <div class="actions">
-      <button class="btn pri" id="psuOverrideSave">Set Override</button>
-      <button class="btn" id="psuOverrideClear">Clear Override</button>
-    </div>
-    <div class="msg" id="psuMsg"></div>
-  </div>
 
   <div class="sec">Hashrate Autotune<span class="sec-sub">searches frequency/voltage for the lowest power that sustains a target TH/s</span></div>
   <div class="card">
@@ -819,43 +918,6 @@ async function loadConn() {
   }
 }
 
-async function loadPsu() {
-  try {
-    const r = await fetch('/api/v0/boards/nano3s-0/psu');
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    $('psuBusV').textContent = d.bus_v != null ? d.bus_v.toFixed(2) + ' V' : 'unreadable';
-    $('psuAttached').textContent = d.attached === true ? 'yes' : d.attached === false ? 'no' : '—';
-    $('psuDetected').textContent = d.detected_ceiling_w != null ? d.detected_ceiling_w.toFixed(0) + ' W' : '—';
-    $('psuEffective').textContent = d.effective_ceiling_w.toFixed(0) + ' W';
-    $('psuOverride').textContent = d.override_max_w != null ? d.override_max_w.toFixed(0) + ' W' : 'none (auto)';
-    if (d.override_max_w != null) $('psuOverrideInput').value = d.override_max_w;
-  } catch (e) {
-    $('psuMsg').textContent = 'failed to load PSU status: ' + e;
-    $('psuMsg').className = 'msg err';
-  }
-}
-
-async function savePsuOverride(clear) {
-  const body = {};
-  if (!clear) {
-    const v = parseFloat($('psuOverrideInput').value);
-    if (!isFinite(v)) { $('psuMsg').textContent = 'enter a number first'; $('psuMsg').className = 'msg err'; return; }
-    body.override_max_w = v;
-  }
-  $('psuMsg').textContent = 'saving…'; $('psuMsg').className = 'msg';
-  try {
-    const r = await fetch('/api/v0/boards/nano3s-0/psu', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('psuMsg').textContent = clear ? 'override cleared ✓' : 'override set ✓';
-    $('psuMsg').className = 'msg ok';
-    if (clear) $('psuOverrideInput').value = '';
-    loadPsu();
-  } catch (e) { $('psuMsg').textContent = 'failed: ' + e; $('psuMsg').className = 'msg err'; }
-}
-
 async function loadAutotune() {
   try {
     const r = await fetch('/api/v0/boards/nano3s-0/autotune-hashrate');
@@ -911,23 +973,23 @@ async function saveFanThermostat() {
   } catch (e) { $('fanThermMsg').textContent = 'failed: ' + e; $('fanThermMsg').className = 'msg err'; }
 }
 
-$('psuOverrideSave').addEventListener('click', () => savePsuOverride(false));
-$('psuOverrideClear').addEventListener('click', () => savePsuOverride(true));
 $('atSave').addEventListener('click', saveAutotune);
 $('fanThermSave').addEventListener('click', saveFanThermostat);
 
 syncAtEnableState();
 loadConn();
-loadPsu();
 loadAutotune();
-setInterval(() => { loadConn(); loadPsu(); loadAutotune(); }, 5000);
+setInterval(() => { loadConn(); loadAutotune(); }, 5000);
 
 
 const TEMP_LIMIT = 90;
 const ST_POLL_MS = 3000;
 const F_MIN = 174, F_MAX = 516, F_STEP = 6; // 516 = last 6 MHz step ≤ 520
 const F_ROWS = [174, 302, 396]; // official Low/Mid/High bases; Mid 302 is not on the 174+6n grid
-const MV_MIN_SEED = 3200, MV_GRID_MIN = 3210, MV_MAX = 3990, MV_FORBID = 3600, MV_STEP = 26, MV_REF = 3600;
+const MV_MIN_SEED = 3200, MV_GRID_MIN = 3210, MV_MAX = 4198, MV_FORBID = 3600, MV_STEP = 26, MV_REF = 3600;
+// Safe envelope (any supply) vs what the acknowledged PSU override allows.
+const MV_SAFE_MAX = 3990, F_SAFE_MAX = 432;
+let PSU_STATE = null; // last GET /psu (Power input card)
 const PLL_SPACING = [0, 20, 40, 60];
 let ST_LAST = null;
 let ST_LOCAL = {};
@@ -949,7 +1011,7 @@ function legalMvList() {
   // 3210 may not equal MV_REF + n*26 walk from 3210 if 3210 isn't on grid.
   // Build strictly from the official 3600 ± n*26 grid.
   const grid = [MV_MIN_SEED];
-  for (let n = -20; n <= 20; n++) {
+  for (let n = -20; n <= 23; n++) {
     const v = MV_REF + n * MV_STEP;
     if (v >= MV_GRID_MIN && v <= MV_MAX && v !== MV_FORBID) grid.push(v);
   }
@@ -1065,7 +1127,38 @@ function syncGlobalInputs() {
   if (mvEl) mvEl.value = mv;
   if (mvN) mvN.value = mv;
   const dirty = mhz !== GT_APPLIED.mhz || mv !== GT_APPLIED.mv;
-  if ($('gtNote')) $('gtNote').textContent = dirty ? 'Unapplied global change — Apply sends a custom-mode command (live; the firmware also writes tuning.conf). Revert restores the last confirmed values.' : '';
+  const zm = paintZone('gtMhz', 'gtMhzZone', mhz, F_MIN, F_MAX, F_SAFE_MAX);
+  const zv = paintZone('gtMv', 'gtMvZone', mv, MV_MIN_SEED, MV_MAX, MV_SAFE_MAX);
+  const blocked = zm === 'blocked' || zv === 'blocked';
+  if ($('gtApply')) $('gtApply').disabled = blocked;
+  let note = dirty ? 'Unapplied global change — Apply sends a custom-mode command (live; the firmware also writes tuning.conf). Revert restores the last confirmed values.' : '';
+  if (blocked) note = [zv === 'blocked' ? 'above ' + MV_SAFE_MAX + ' mV' : '', zm === 'blocked' ? 'above ' + F_SAFE_MAX + ' MHz' : ''].filter(Boolean).join(' and ').replace(/^a/, 'A') + ' needs the PSU override (Power input, above).';
+  else if (zm === 'caution' || zv === 'caution') note = 'At your own risk: past the factory envelope. ' + note;
+  if ($('gtNote')) $('gtNote').textContent = note;
+}
+
+// Zone of a manual value: safe (green), caution = past the factory
+// envelope with the override on (amber), blocked = past it without (red).
+function zoneOf(v, safeMax) {
+  if (v <= safeMax) return 'safe';
+  return PSU_STATE && PSU_STATE.override && PSU_STATE.override.active ? 'caution' : 'blocked';
+}
+function paintZone(rangeId, chipId, v, lo, hi, safeMax) {
+  const z = zoneOf(v, safeMax);
+  const r = $(rangeId), chip = $(chipId);
+  if (r) {
+    const pct = Math.max(0, Math.min(100, (safeMax - lo) / (hi - lo) * 100));
+    const over = PSU_STATE && PSU_STATE.override && PSU_STATE.override.active;
+    const hot = over ? 'var(--amber)' : 'var(--red)';
+    r.style.background = 'linear-gradient(90deg, var(--green) 0%, var(--green) ' + pct + '%, ' + hot + ' ' + pct + '%, ' + hot + ' 100%)';
+    r.parentElement.classList.toggle('zone-caution', z === 'caution');
+    r.parentElement.classList.toggle('zone-blocked', z === 'blocked');
+  }
+  if (chip) {
+    chip.className = 'zone-chip ' + z;
+    chip.textContent = z === 'safe' ? 'SAFE' : z === 'caution' ? 'AT YOUR OWN RISK' : 'NEEDS OVERRIDE';
+  }
+  return z;
 }
 
 function setGlobalFrom(src) {
@@ -1276,7 +1369,11 @@ async function gtApply() {
     $('gtMsg').className = 'msg ok';
     syncGlobalInputs();
     setTimeout(loadStation, 400);
-  } catch (e) { $('gtMsg').textContent = 'apply failed: ' + e; $('gtMsg').className = 'msg err'; }
+  } catch (e) {
+    const ack = /ack_required/.test(String(e));
+    $('gtMsg').textContent = ack ? 'refused: this is past the factory envelope — turn on the PSU override under Power input first' : 'apply failed: ' + e;
+    $('gtMsg').className = 'msg err';
+  }
 }
 async function gtRevert() {
   GT_LOCAL = { ...GT_SAVED };
@@ -1371,6 +1468,173 @@ bindGlobal();
   setInterval(loadStation, ST_POLL_MS);
 }
 
+
+
+// ---- Power input ----
+const PSU_URL = '/api/v0/boards/nano3s-0/psu';
+const PSU_TYPE_HINT = {
+  factory_usb_c: 'Canaan’s 28 V / 5 A adapter. Cap 130 W, trip 137 W (or the PD contract, if lower).',
+  aftermarket_usb_c: 'A USB-C PD brick you bought. Enter the wattage on its label; cap 0.93× and trip 0.98× of that, never above 140 W (USB-C PD tops out at 28 V / 5 A).',
+  direct_dc: 'A bench or ATX-style supply wired straight to the board, no USB-C. Enter its rated watts (40–160); cap 0.93×, trip 0.98×. There is no PD contract: the readout is the INA226 meter.',
+};
+let PSU_PICK = null;      // type the user clicked, not yet saved
+let PSU_EDITING = false;  // keep the poll from overwriting the declared-W field
+
+function fmt(n, d, unit) { return n == null || !isFinite(n) ? '—' : Number(n).toFixed(d) + (unit || ''); }
+
+function renderPsu(d) {
+  PSU_STATE = d;
+  const type = PSU_PICK || d.psu_type || 'factory_usb_c';
+  document.querySelectorAll('#psuTypes .psu-type').forEach(b => {
+    const on = b.dataset.type === type;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  const usb = type !== 'direct_dc';
+  $('psuTypeHint').textContent = PSU_TYPE_HINT[type];
+  $('psuDeclaredRow').hidden = type === 'factory_usb_c';
+  const hi = type === 'direct_dc' ? 160 : 140;
+  $('psuDeclaredW').max = String(hi);
+  $('psuDeclaredRange').textContent = '40–' + hi + ' W, from the PSU label';
+  if (!PSU_EDITING && type === d.psu_type && type !== 'factory_usb_c') $('psuDeclaredW').value = d.declared_w;
+  $('psuNote').textContent = type !== d.psu_type ? 'Unsaved: ' + type.replace(/_/g, ' ').replace('usb c', 'USB-C') + ' — Save to switch the limits.' : '';
+  // Readout: PD contract for USB-C types, measured V/A/W for Direct DC.
+  $('psuReadUsb').hidden = !usb;
+  $('psuReadDc').hidden = usb;
+  if (usb) {
+    const w = d.detected_ceiling_w, v = d.bus_v;
+    $('psuPdContract').textContent = (w != null && v != null && v > 0) ? fmt(v, 0, ' V') + ' / ' + fmt(w / Math.round(v), 2, ' A') + ' (' + fmt(w, 0, ' W') + ')' : '—';
+    $('psuAttached').textContent = d.attached === true ? 'yes' : d.attached === false ? 'no' : '—';
+    $('psuBusV').textContent = fmt(d.bus_v, 2, ' V') + ' · ' + fmt(d.current_a, 2, ' A') + ' · ' + fmt(d.power_w, 1, ' W');
+  } else {
+    $('psuDcV').textContent = fmt(d.bus_v, 2, ' V');
+    $('psuDcA').textContent = fmt(d.current_a, 2, ' A');
+    $('psuDcW').textContent = fmt(d.power_w, 1, ' W');
+  }
+  const L = d.limits || {};
+  $('psuCap').textContent = fmt(L.cap_w, 0, ' W');
+  $('psuTrip').textContent = fmt(L.trip_w, 0, ' W') + (usb ? '' : ' (hard ' + fmt(L.hard_power_w, 0, ' W') + ')');
+  $('psuRailMax').textContent = (L.rail_max_mv || '—') + ' mV';
+  $('psuBaseMax').textContent = (L.base_max_mhz > F_MAX ? F_MAX : (L.base_max_mhz || '—')) + ' MHz';
+  // Override
+  const o = d.override || {};
+  $('psuOvrSwitch').checked = !!o.active;
+  $('psuOvr').classList.toggle('on', !!o.active);
+  $('psuOvrCapRow').hidden = !o.active;
+  const capMax = (d.psu_type || type) === 'direct_dc' ? 160 : 137;
+  $('psuOvrCap').max = String(capMax);
+  $('psuOvrCapRange').textContent = '20–' + capMax + ' W' + (capMax === 137 ? ' on USB-C' : ' on Direct DC');
+  if (o.active && document.activeElement !== $('psuOvrCap')) $('psuOvrCap').value = o.cap_w != null ? o.cap_w : L.cap_w;
+  $('psuHardUsb').hidden = !usb;
+  $('psuOvrMeta').textContent = o.active
+    ? 'ON — rail to ' + L.rail_max_mv + ' mV, base to ' + Math.min(L.base_max_mhz, F_MAX) + ' MHz, cap ' + fmt(L.cap_w, 0, ' W') + ', trip ' + fmt(L.trip_w, 0, ' W') + '.'
+    : 'Runs past the factory envelope: rail to 4198 mV, base to 516 MHz, your own watt cap.';
+  $('psuAckRevoke').hidden = !o.acked;
+  const why = { power_trip: 'a power trip', thermal: 'a thermal event', chip_fault: 'a chip fault' }[o.last_revert];
+  $('psuRevert').hidden = !why || !!o.active;
+  if (why) {
+    const at = o.last_revert_at ? new Date(o.last_revert_at * 1000).toLocaleString() : '';
+    $('psuRevert').textContent = 'Override turned itself off after ' + why + (at ? ' (' + at + ')' : '') + '. Back on the safe profile; turning it on again needs I ACCEPT.';
+  }
+  syncGlobalInputs();
+}
+
+async function loadPsuInput() {
+  try {
+    const r = await fetch(PSU_URL);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    renderPsu(await r.json());
+  } catch (e) {
+    $('psuMsg').textContent = 'failed to load power input: ' + e;
+    $('psuMsg').className = 'msg err';
+  }
+}
+
+async function patchPsu(body, okText) {
+  $('psuMsg').textContent = 'saving…'; $('psuMsg').className = 'msg';
+  const r = await fetch(PSU_URL, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const text = await r.text();
+  if (r.status === 403) { const e = new Error('ack_required'); e.ack = true; throw e; }
+  if (!r.ok) throw new Error('HTTP ' + r.status + (text ? ': ' + text : ''));
+  PSU_PICK = null; PSU_EDITING = false;
+  renderPsu(JSON.parse(text));
+  $('psuMsg').textContent = okText; $('psuMsg').className = 'msg ok';
+}
+
+async function savePsuType() {
+  const type = PSU_PICK || (PSU_STATE && PSU_STATE.psu_type) || 'factory_usb_c';
+  const body = { psu_type: type };
+  if (type !== 'factory_usb_c') {
+    const w = parseFloat($('psuDeclaredW').value);
+    const hi = type === 'direct_dc' ? 160 : 140;
+    if (!isFinite(w) || w < 40 || w > hi) { $('psuMsg').textContent = 'declared rating must be 40–' + hi + ' W'; $('psuMsg').className = 'msg err'; return; }
+    body.declared_w = w;
+  }
+  try { await patchPsu(body, 'power input saved ✓'); }
+  catch (e) { $('psuMsg').textContent = 'save failed: ' + e.message; $('psuMsg').className = 'msg err'; }
+}
+
+function openRisk() {
+  const usb = !PSU_STATE || PSU_STATE.psu_type !== 'direct_dc';
+  $('riskCapMax').textContent = usb ? '137' : '160';
+  $('riskUsbLine').hidden = !usb;
+  $('riskAck').value = ''; $('riskEnable').disabled = true; $('riskMsg').textContent = '';
+  $('riskDlg').hidden = false;
+  setTimeout(() => $('riskAck').focus(), 0);
+}
+function closeRisk() { $('riskDlg').hidden = true; if (PSU_STATE) renderPsu(PSU_STATE); }
+
+async function onOverrideSwitch() {
+  const want = $('psuOvrSwitch').checked;
+  if (!want) {
+    try { await patchPsu({ override: false }, 'override off — back on the safe profile ✓'); }
+    catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
+    return;
+  }
+  if (!(PSU_STATE && PSU_STATE.override && PSU_STATE.override.acked)) { $('psuOvrSwitch').checked = false; openRisk(); return; }
+  try { await patchPsu({ override: true }, 'override ON — at your own risk'); }
+  catch (e) { $('psuOvrSwitch').checked = false; if (e.ack) openRisk(); else { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; } }
+}
+
+async function enableAtOwnRisk() {
+  const text = $('riskAck').value.trim();
+  if (text !== 'I ACCEPT') return;
+  try {
+    await patchPsu({ ack: text, override: true }, 'override ON — at your own risk');
+    $('riskDlg').hidden = true;
+  } catch (e) { $('riskMsg').textContent = e.ack ? 'the firmware did not accept the acknowledgment' : 'failed: ' + e.message; $('riskMsg').className = 'msg err'; }
+}
+
+async function saveOverrideCap() {
+  const w = parseFloat($('psuOvrCap').value), hi = parseFloat($('psuOvrCap').max);
+  if (!isFinite(w) || w < 20 || w > hi) { $('psuMsg').textContent = 'override cap must be 20–' + hi + ' W'; $('psuMsg').className = 'msg err'; return; }
+  try { await patchPsu({ override_cap_w: w }, 'override cap ' + w + ' W ✓'); }
+  catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
+}
+
+function bindPsu() {
+  document.querySelectorAll('#psuTypes .psu-type').forEach(b => b.addEventListener('click', () => {
+    PSU_PICK = b.dataset.type;
+    PSU_EDITING = false;
+    if (PSU_PICK !== (PSU_STATE && PSU_STATE.psu_type)) $('psuDeclaredW').value = '';
+    if (PSU_STATE) renderPsu(PSU_STATE);
+  }));
+  $('psuDeclaredW').addEventListener('input', () => { PSU_EDITING = true; });
+  $('psuApply').addEventListener('click', savePsuType);
+  $('psuOvrSwitch').addEventListener('change', onOverrideSwitch);
+  $('psuOvrCapSave').addEventListener('click', saveOverrideCap);
+  $('psuAckRevoke').addEventListener('click', async () => {
+    try { await patchPsu({ ack_revoke: true }, 'acknowledgment forgotten; override off ✓'); }
+    catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
+  });
+  $('riskAck').addEventListener('input', () => { $('riskEnable').disabled = $('riskAck').value.trim() !== 'I ACCEPT'; });
+  $('riskAck').addEventListener('keydown', ev => { if (ev.key === 'Enter') enableAtOwnRisk(); if (ev.key === 'Escape') closeRisk(); });
+  $('riskCancel').addEventListener('click', closeRisk);
+  $('riskEnable').addEventListener('click', enableAtOwnRisk);
+}
+bindPsu();
+loadPsuInput();
+setInterval(loadPsuInput, 5000);
 
 </script>
 </body>
