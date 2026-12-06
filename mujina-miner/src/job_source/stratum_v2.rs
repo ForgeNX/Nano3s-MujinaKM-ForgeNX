@@ -26,7 +26,7 @@ use anyhow::{Context as _, Result, bail};
 use bitcoin::block::Version;
 use bitcoin::hash_types::{BlockHash, TxMerkleNode};
 use bitcoin::hashes::Hash as _;
-use bitcoin::pow::CompactTarget;
+use bitcoin::pow::{CompactTarget, Target};
 use stratum_apps::key_utils::Secp256k1PublicKey;
 use stratum_apps::stratum_core::channels_sv2::chain_tip::ChainTip;
 use stratum_apps::stratum_core::channels_sv2::client::error::ExtendedChannelError;
@@ -444,6 +444,9 @@ impl StratumV2Source {
                     extranonce_range,
                     channel,
                 });
+                // Same path as V1 mining.set_difficulty: the scheduler
+                // drops shares below this until a later SetTarget.
+                self.emit_pool_difficulty(target).await?;
             }
 
             ClientEvent::SetTarget { channel_id, target } => {
@@ -466,6 +469,7 @@ impl StratumV2Source {
                         .channel
                         .set_target(target)
                         .map_err(|e| anyhow::anyhow!("SetTarget: {e:?}"))?;
+                    self.emit_pool_difficulty(target).await?;
                 }
             }
 
@@ -835,6 +839,17 @@ impl StratumV2Source {
             nominal_hash_rate: self.nominal_hash_rate,
         }
     }
+
+    /// Forwards a pool share target to the scheduler as
+    /// [`SourceEvent::PoolDifficulty`], so below-difficulty shares are
+    /// dropped for SV2 the same way they are for V1 `mining.set_difficulty`.
+    async fn emit_pool_difficulty(&self, target: Target) -> anyhow::Result<()> {
+        let diff = Difficulty::from_target(target).as_f64();
+        self.event_tx
+            .send(SourceEvent::PoolDifficulty(diff))
+            .await?;
+        Ok(())
+    }
 }
 
 impl SessionState {
@@ -1179,6 +1194,70 @@ mod tests {
             session.channel.get_extranonce_prefix(),
             [0xde, 0xad].as_slice(),
             "a group-addressed SetExtranoncePrefix must not change the prefix"
+        );
+    }
+
+    /// Contract: opening an extended channel and a later SetTarget both
+    /// emit [`SourceEvent::PoolDifficulty`] so the scheduler can drop
+    /// shares below the pool's current target, as it already does for V1.
+    /// A SetTarget for a different channel is ignored and emits nothing.
+    #[tokio::test]
+    async fn set_target_and_channel_open_emit_pool_difficulty() {
+        let (mut source, _command_tx, mut event_rx, _shutdown) = make_source();
+
+        source
+            .handle_client_event(channel_open_with_extranonce_size(4))
+            .await
+            .expect("channel open is handled");
+        let event = event_rx
+            .try_recv()
+            .expect("channel open must emit PoolDifficulty");
+        let SourceEvent::PoolDifficulty(opened) = event else {
+            panic!("expected PoolDifficulty on channel open, got {event:?}");
+        };
+        assert_eq!(
+            opened,
+            Difficulty::from_target(Target::MAX).as_f64(),
+            "the initial event must carry the channel-open target"
+        );
+
+        let mut harder = [0xffu8; 32];
+        harder[0] = 0;
+        let new_target = Target::from_be_bytes(harder);
+        let expected = Difficulty::from_target(new_target).as_f64();
+        assert_ne!(
+            expected, opened,
+            "the SetTarget fixture must change difficulty"
+        );
+
+        source
+            .handle_client_event(ClientEvent::SetTarget {
+                channel_id: 1,
+                target: new_target,
+            })
+            .await
+            .expect("SetTarget is handled");
+        let event = event_rx
+            .try_recv()
+            .expect("SetTarget must emit PoolDifficulty");
+        let SourceEvent::PoolDifficulty(updated) = event else {
+            panic!("expected PoolDifficulty on SetTarget, got {event:?}");
+        };
+        assert_eq!(
+            updated, expected,
+            "SetTarget must forward the new difficulty"
+        );
+
+        source
+            .handle_client_event(ClientEvent::SetTarget {
+                channel_id: 99,
+                target: Target::MAX,
+            })
+            .await
+            .expect("a mismatched SetTarget is ignored, not an error");
+        assert!(
+            event_rx.try_recv().is_err(),
+            "a SetTarget for another channel must not emit PoolDifficulty"
         );
     }
 
