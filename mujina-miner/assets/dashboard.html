@@ -1265,9 +1265,12 @@
       <button class="btn pri wbtn" id="tuneApply">Apply Mode</button>
     </div>
     <div class="msg" id="tuneMsg"></div>
-    <p class="hint" style="margin-top:12px"><a href="/tuning">Tuning Dashboard</a> — Factory Low/Mid/High, Global mV/MHz, and per-chip frequency.</p>
   </div>
   </div>
+
+    <div style="display:flex;gap:10px;margin-top:16px">
+      <button type="button" class="btn" id="tuneAdvanced">Advanced Tuning</button>
+    </div>
 
     </div>
   </div>
@@ -3128,6 +3131,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus()
 window.addEventListener('hashchange', openFromHash);
 $('tunePreset').addEventListener('change', syncTunePreset);
 $('tuneApply').addEventListener('click', applyTuning);
+$('tuneAdvanced').addEventListener('click', () => { location.href = '/tuning'; });
 $('fanMode').addEventListener('change', syncFanMode);
 $('fanApply').addEventListener('click', applyFan);
 $('curveAddPoint').addEventListener('click', addCurvePoint);
