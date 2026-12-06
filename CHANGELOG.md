@@ -1,5 +1,36 @@
 # Changelog
 
+## v5.2.0-ixcanaan.12 (Unreleased, Avalon Nano 3S)
+- **Power input** replaces the USB-C PD Input card, at the top of /tuning
+  and as a compact card in the dashboard. It starts with a PSU type:
+  Factory USB-C (140 W): cap 130 W, trip 137 W (or the PD contract if
+  lower). Aftermarket USB-C (declared 40-140 W) and Direct DC (non-USB-C,
+  declared 40-160 W): cap 0.93x, trip 0.98x. Direct DC is supported and
+  shows the INA226 V/A/W; the USB-C types show the PD contract V/A.
+- **PSU override** (use at your own risk): a switch under Power input,
+  behind a dialog where you type I ACCEPT. The acknowledgment is stored
+  in psu.conf. It unlocks a rail up to 4198 mV (26 mV grid, 3600 still
+  forbidden), a base clock up to 520 MHz (516 on the UI grid) and a user
+  watt cap (20-137 W on USB-C, 20-160 W on Direct DC). Without it, the
+  API returns `403 {"error":"ack_required"}` above 3990 mV, 432 MHz or
+  the profile trip.
+- Always enforced: the 97 C thermal backstop (now in manual and preset
+  modes too), a 160 W hard ceiling (INA226 6 A full scale), and the
+  137 W trip on USB-C even with the override on. A power trip, a
+  thermal event or a chip fault (3 ticks) turns the override off,
+  drops to 432 MHz / 3990 mV and clears the acknowledgment.
+- Global tuning sliders are coloured by zone: green is safe, amber is
+  at your own risk (override on), and red needs the override.
+- **Display**: the IX Tech logo page is replaced by the Karpuz pickaxe
+  animation. The page name is `karpuz`; `ixlogo` still works.
+- **Firmware page**: the Ix Tech maintenance notice, the ixtech.xyz
+  shop links (with their Shopify UTM tracking) and the logo are gone.
+  An About card has plain links to IxTechCrypto/mujina and
+  256foundation/mujina plus the GPL notice. The README gets a Credits
+  section.
+- `PATCH /psu {"override_max_w": W}` from .11 and earlier still works.
+  It now means Aftermarket USB-C at W (40-140 W).
+
 ## v5.2.0-ixcanaan.11 (Unreleased, Avalon Nano 3S)
 - **Fix: Stratum V2 shares were all rejected (`difficulty-too-low`)**. The SV2
   source submitted the chip's nonce without the byte swap the V1 source
