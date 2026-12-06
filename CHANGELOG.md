@@ -1,5 +1,14 @@
 # Changelog
 
+## v5.2.0-ixcanaan.10 (Unreleased, Avalon Nano 3S)
+- **Tuning modal**: the "Tuning Dashboard" text link at the bottom of
+  the pop-up is now an "Advanced Tuning" button in the same `.btn`
+  style as the other modal buttons, and still opens /tuning (Factory,
+  Global, and per-chip). The plain link is gone so there is only one
+  control.
+- Unchanged: Stratum V2 pools, boxed pool layout, High 384+ rail
+  floor, 137 W clock shed, rtos 521d1718 not packed.
+
 ## v5.2.0-ixcanaan.9 (Unreleased, Avalon Nano 3S)
 - **Stratum V2 (encrypted pools)**: a pool URL of the form
   `stratum2+tcp://host:port/<authority_key>` connects over a Noise_NX
