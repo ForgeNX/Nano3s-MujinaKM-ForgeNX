@@ -2640,7 +2640,7 @@ fn restore_display_page() {
 fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
-        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "ixlogo" | "plasma" | "pizza" | "wifi-setup" | "doom"
+        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "karpuz" | "ixlogo" | "plasma" | "pizza" | "wifi-setup" | "doom"
     )
 }
 

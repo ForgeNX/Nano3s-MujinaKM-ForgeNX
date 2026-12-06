@@ -55,7 +55,7 @@ matching `fb_button.rs`'s write side -- that file is the only coupling
 between the two processes, no IPC. `fb_button.rs` listens to `/dev/input/event2`
 and cycles the page immediately on key-down (`value == 1`, 150ms debounce
 window with a synchronous 25ms click confirmation beep) through:
-`nano3s -> nano3s-tuner -> ip -> [parasite-logo] -> ixlogo -> plasma -> mujina-logo`.
+`nano3s -> nano3s-tuner -> ip -> [parasite-logo] -> karpuz -> plasma -> mujina-logo`.
 
 - **`nano3s`** (live telemetry, default): a speedometer-style radial gauge
   cluster -- three concentric rings (hashrate/power/temp, temp dynamically
@@ -66,12 +66,13 @@ window with a synchronous 25ms click confirmation beep) through:
 - **`ip`**: wlan0 IP via `ifconfig wlan0` scrape and Wi-Fi RSSI signal strength.
 - **`parasite-logo`**: Parasite.space theme logo with 25 FPS animated perimeter
   ring (active only when `theme == "parasite"`).
-- **`ixlogo`**: 240x240 circular IxTech animated logo -- 150 frames (10.0-second
-  seamless loop) scaled ($S=0.255$) to strictly respect the $R \le 114\text{ px}$
-  circular bezel boundary (with $\ge 6.5\text{ px}$ safe margin, 0 clipped pixels),
-  subtle electric violet-cyan rim at $R=117\text{ px}$, and 32-color palette.
-  Compressed with DEFLATE (743 KB payload) and pre-decompressed at startup into
-  static memory (8.64 MB) for zero frame-drop or transition stutter (<1% CPU).
+- **`karpuz`**: 240x240 Karpuz pickaxe animation on the round panel -- Karpuz
+  swings his pickaxe three times and gold coins pop out on the third hit.
+  60 frames at 70 ms (4.2 s loop), 128-colour RGB565 palette, raw DEFLATE
+  (636 KB) decompressed once at startup (3.46 MB). Built by
+  `tools/generate_karpuz_anim.py` from the Karpuz frames. In this build
+  it replaces the IX Tech logo page; the old page name `ixlogo` still
+  selects it.
 - **`plasma`**: electric Bitcoin Plasma lightning disk with hierarchical
   filament branches and corona ionization sparks.
 - **`mujina-logo`**: default boot splash screen with 25 FPS rotating perimeter

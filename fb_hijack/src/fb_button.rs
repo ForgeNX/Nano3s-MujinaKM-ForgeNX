@@ -62,9 +62,10 @@ fn toggle_page() {
         "mujina-logo" => "nano3s",
         "nano3s" => "nano3s-tuner",
         "nano3s-tuner" => "ip",
-        "ip" => if theme == "parasite" { "parasite-logo" } else { "ixlogo" },
-        "parasite-logo" => "ixlogo",
-        "ixlogo" => "plasma",
+        "ip" => if theme == "parasite" { "parasite-logo" } else { "karpuz" },
+        "parasite-logo" => "karpuz",
+        // "ixlogo" is the pre-.12 name of the same slot.
+        "karpuz" | "ixlogo" => "plasma",
         "plasma" => "mujina-logo",
         _ => "mujina-logo",
     };
