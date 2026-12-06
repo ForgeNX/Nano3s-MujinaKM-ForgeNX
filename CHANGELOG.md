@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.2.0-ixcanaan.11 (Unreleased, Avalon Nano 3S)
+- **Fix: Stratum V2 shares were all rejected (`difficulty-too-low`)**. The SV2
+  source submitted the chip's nonce without the byte swap the V1 source
+  applies, so the pool rebuilt a different header than the chip hashed.
+  Regression test runs Nano-built shares through the SV2 wire encoding and the
+  pool-side `ExtendedChannel::validate_share` for 4/8/16-byte extranonce slots.
+- **SV2 pool difficulty**: `SetTarget` and the initial channel target are
+  forwarded as `PoolDifficulty` so the scheduler drops shares below the
+  pool's current difficulty, as it already does for V1.
+- Unchanged: Advanced Tuning button, boxed pool layout, High 384+ rail
+  floor, 137 W clock shed, rtos 521d1718 not packed.
+
 ## v5.2.0-ixcanaan.10 (Unreleased, Avalon Nano 3S)
 - **Tuning modal**: the "Tuning Dashboard" text link at the bottom of
   the pop-up is now an "Advanced Tuning" button in the same `.btn`
