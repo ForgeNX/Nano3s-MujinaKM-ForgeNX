@@ -879,7 +879,7 @@ fn reconnect_endpoint(config: &PoolConfig, msg: &ReconnectOwned) -> (String, u16
 /// channel at open time, so this should not happen.
 ///
 /// [sv2-submit]: https://github.com/stratum-mining/sv2-spec/blob/main/05-Mining-Protocol.md#5312-submitsharesextended-client---server
-fn submit_message(
+pub(crate) fn submit_message(
     share: ShareSubmission,
     sequence_number: u32,
 ) -> StratumV2Result<SubmitSharesExtendedOwned> {

@@ -136,6 +136,50 @@ impl fmt::Display for StratumV2Source {
     }
 }
 
+/// Converts a hardware [`Share`] nonce into the `nonce` field of
+/// `SubmitSharesExtended`.
+///
+/// The pool writes the submitted `u32` into the block header little-endian.
+/// Our boards report the nonce in the chip's natural byte order, so the
+/// header the hardware hashed holds `share.nonce.swap_bytes()`. The
+/// Stratum V1 source applies the same swap (`share_to_submit_params`);
+/// without it every share hashes differently at the pool and is rejected
+/// as `difficulty-too-low`.
+pub(crate) fn pool_nonce(share_nonce: u32) -> u32 {
+    share_nonce.swap_bytes()
+}
+
+/// Maps a hardware [`Share`] onto the pool submission for `channel_id`.
+///
+/// Returns `None` (after a warning) for a share that cannot be sent: a
+/// job id that is not a `u32` (wrong protocol) or no extranonce.
+pub(crate) fn share_to_submission(channel_id: u32, share: Share) -> Option<ShareSubmission> {
+    let Ok(job_id) = share.job_id.parse::<u32>() else {
+        warn!(
+            job_id = %share.job_id,
+            "SV2 share has non-u32 job_id (wrong protocol?); dropping"
+        );
+        return None;
+    };
+
+    let Some(extranonce) = share.extranonce else {
+        warn!(job_id, "SV2 share missing extranonce; dropping");
+        return None;
+    };
+
+    // VersionTemplate enforces that base_version has bits 13-28 clear; hardware
+    // only modifies those bits, so share.version is already the exact version
+    // used in the block header.
+    Some(ShareSubmission {
+        channel_id,
+        job_id,
+        nonce: pool_nonce(share.nonce),
+        ntime: share.time,
+        version: share.version,
+        extranonce: extranonce.into(),
+    })
+}
+
 impl StratumV2Source {
     /// Creates a new Stratum V2 job source.
     pub fn new(
@@ -649,30 +693,10 @@ impl StratumV2Source {
             return;
         };
 
-        let Ok(job_id) = share.job_id.parse::<u32>() else {
-            warn!(
-                job_id = %share.job_id,
-                "SV2 share has non-u32 job_id (wrong protocol?); dropping"
-            );
+        let Some(submission) = share_to_submission(session.channel_id, share) else {
             return;
         };
-
-        let Some(extranonce) = share.extranonce else {
-            warn!(job_id, "SV2 share missing extranonce; dropping");
-            return;
-        };
-
-        // VersionTemplate enforces that base_version has bits 13-28 clear; hardware
-        // only modifies those bits, so share.version is already the exact version
-        // used in the block header.
-        let submission = ShareSubmission {
-            channel_id: session.channel_id,
-            job_id,
-            nonce: share.nonce,
-            ntime: share.time,
-            version: share.version,
-            extranonce: extranonce.into(),
-        };
+        let job_id = submission.job_id;
 
         match client_cmd_tx.try_send(ClientCommand::SubmitShare(submission)) {
             Ok(()) => {}
