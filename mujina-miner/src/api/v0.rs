@@ -428,6 +428,7 @@ async fn get_board_chip_targets(
     responses(
         (status = OK, description = "Targets applied live"),
         (status = BAD_REQUEST, description = "Wrong count, or a target/offset outside the allowed range"),
+        (status = FORBIDDEN, description = "ack_required: a per-chip clock above 432 MHz needs the PSU override"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support per-chip targets"),
     ),
@@ -436,16 +437,16 @@ async fn patch_board_chip_targets(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<crate::board::nano3s_chip_station::ChipTargetsRequest>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
+) -> Result<StatusCode, Response> {
+    let bad = |m: &str| (StatusCode::BAD_REQUEST, m.to_string()).into_response();
     if !board_known(&state, &name) {
-        return Err((StatusCode::NOT_FOUND, "board not found".into()));
+        return Err((StatusCode::NOT_FOUND, "board not found").into_response());
     }
     #[cfg(feature = "nano3s")]
     {
         use crate::board::nano3s::{CHIP_COUNT, CHIP_OFFSET_RANGE_MHZ, live_tmax_c};
         use crate::board::nano3s_chip_station::{
-            MANUAL_MAX_MHZ, MANUAL_MIN_MHZ, TEMP_LIMIT_C, offsets_from_abs,
+            MANUAL_MIN_MHZ, TEMP_LIMIT_C, offsets_from_abs,
         };
         if req.targets_mhz.len() != CHIP_COUNT {
             return Err(bad("targets_mhz needs 12 entries"));
@@ -454,9 +455,9 @@ async fn patch_board_chip_targets(
         abs.copy_from_slice(&req.targets_mhz);
         if abs
             .iter()
-            .any(|&m| !(MANUAL_MIN_MHZ..=MANUAL_MAX_MHZ).contains(&m))
+            .any(|&m| !(MANUAL_MIN_MHZ..=psu::OVERRIDE_CHIP_MAX_MHZ).contains(&m))
         {
-            return Err(bad("a target frequency is outside 174–520 MHz"));
+            return Err(bad("a target frequency is outside 174–516 MHz"));
         }
         if live_tmax_c().is_some_and(|t| t >= TEMP_LIMIT_C) {
             return Err(bad(
@@ -475,18 +476,24 @@ async fn patch_board_chip_targets(
                 "a per-chip offset is outside the safe window (−150 to +50 MHz from the board base clock)",
             ));
         }
+        match psu::gate_chip_targets(&psu::current(), &abs) {
+            psu::Gate::Ok => {}
+            psu::Gate::AckRequired => return Err(ack_required()),
+            psu::Gate::OutOfRange => return Err(bad("a target frequency is outside 174–516 MHz")),
+        }
         crate::board::nano3s::write_chip_targets_command(abs).map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "control write failed".into(),
+                "control write failed",
             )
+                .into_response()
         })?;
         Ok(StatusCode::OK)
     }
     #[cfg(not(feature = "nano3s"))]
     {
         let _ = req;
-        Err((StatusCode::NOT_IMPLEMENTED, "not supported".into()))
+        Err((StatusCode::NOT_IMPLEMENTED, "not supported").into_response())
     }
 }
 

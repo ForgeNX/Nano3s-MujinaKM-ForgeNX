@@ -19,8 +19,10 @@
   137 W trip on USB-C even with the override on. A power trip, a
   thermal event or a chip fault (3 ticks) turns the override off,
   drops to 432 MHz / 3990 mV and clears the acknowledgment.
-- Global tuning sliders are coloured by zone: green is safe, amber is
-  at your own risk (override on), and red needs the override.
+- Global and per-chip sliders are coloured by zone: green is safe, amber is
+  at your own risk (override on), and red needs the override. A per-chip
+  clock above 432 MHz without the override returns `403 ack_required`;
+  with it on, per-chip targets may go to 516 MHz.
 - **Display**: the IX Tech logo page is replaced by the Karpuz pickaxe
   animation. The page name is `karpuz`; `ixlogo` still works.
 - **Firmware page**: the Ix Tech maintenance notice, the ixtech.xyz

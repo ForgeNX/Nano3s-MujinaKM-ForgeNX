@@ -655,6 +655,12 @@ body.station-sample .wrap > .card:not(.kwrap),
   .zone-chip.blocked { color: #fff; background: var(--red); }
   .g-ctrl.zone-caution input[type=number] { border-color: var(--amber); color: var(--amber); }
   .g-ctrl.zone-blocked input[type=number] { border-color: var(--red); color: var(--red); }
+  .k-tgt.zone-caution input[type=range]::-webkit-slider-thumb { background: var(--amber); box-shadow: none; }
+  .k-tgt.zone-blocked input[type=range]::-webkit-slider-thumb { background: var(--red); box-shadow: none; }
+  .k-chip.zone-caution { border-color: rgba(255,176,0,.7); }
+  .k-chip.zone-blocked { border-color: rgba(255,56,96,.85); }
+  .k-chip.zone-caution .freq { color: var(--amber); }
+  .k-chip.zone-blocked .freq { color: var(--red); }
   @media (max-width: 720px) { .psu-types { grid-template-columns: 1fr; } }
 </style>
 <script src="/auth.js"></script>
@@ -741,7 +747,8 @@ body.station-sample .wrap > .card:not(.kwrap),
     <div class="risk-dlg" role="dialog" aria-modal="true" aria-labelledby="riskTitle">
       <span class="risk-chip">USE AT YOUR OWN RISK</span>
       <h2 id="riskTitle">Use at your own risk: experts only</h2>
-      <p class="risk-open">The PSU override lets this Nano 3S run beyond what Canaan designed and tested it for: higher rail voltage, higher clocks and a watt cap you choose. That can overheat or permanently damage the hashboard, the regulator, the supply or its cable, and it is not covered by any warranty. Only turn it on if you know your supply, your wiring and your cooling, and you are watching the miner.</p>
+      <p class="risk-open">These settings are for experienced users who know their hardware. If you're not sure what they do, go back to the safe range. You could permanently damage this miner.</p>
+      <p class="risk-open">The override runs the Nano 3S past what Canaan designed and tested: higher rail voltage, higher clocks and a watt cap you choose. It can overheat or damage the hashboard, regulator, supply or cable, and no warranty covers it.</p>
       <ul class="risk-list">
         <li>Rail up to 4198 mV (26 mV steps, 3600 stays forbidden), base clock up to 516 MHz, watt cap up to <span id="riskCapMax">137</span> W.</li>
         <li>Still enforced: 97 °C thermal backstop, 160 W hard ceiling<span id="riskUsbLine">, and the 137 W USB-C trip</span>.</li>
@@ -1233,7 +1240,8 @@ function renderStation(d) {
     const hashSpark = c.hash_spark || c.hashrate_spark;
     const failSpark = c.fail_spark || c.fail_rate_spark;
     const effPct = (h.effPct != null && isFinite(h.effPct)) ? h.effPct.toFixed(0)+'%' : '—';
-    return '<div class="k-chip'+(unsaved?' unsaved':'')+(sick?' sick':'')+'" data-chip="'+c.index+'" style="'+(bg?'background:'+bg:'')+'">'
+    const z = zoneOf(tgt, F_SAFE_MAX);
+    return '<div class="k-chip'+(unsaved?' unsaved':'')+(sick?' sick':'')+(z!=='safe'?' zone-'+z:'')+'" data-chip="'+c.index+'" style="'+(bg?'background:'+bg:'')+'">'
       + '<div class="cid"><span><span class="nm">#'+c.index+'</span> '+addr+' · Stage #'+stage+'</span>'+badge+'</div>'
       + '<div class="hero"><div class="freq">'+((ST_LOCAL[c.index]!=null?tgt:(c.active_mhz||tgt)))+'<small>'+(ST_LOCAL[c.index]!=null?'Target PLL0, MHz':'Active PLL0, MHz')+'</small></div>'
       + '<div class="k-ring" title="Health '+h.score.toFixed(0)+'">'+ringSVG(h.score, color)+'<div class="rval" style="color:'+color+'">'+h.score.toFixed(0)+'</div></div></div>'
@@ -1245,10 +1253,10 @@ function renderStation(d) {
       + '</div>'
       + '<div class="sparks"><div class="spark"><div class="sl">Hashrate · 5 min</div>'+sparkSVG(hashSpark, 'var(--cyan)')+'</div>'
       + '<div class="spark"><div class="sl">Fail rate · 5 min</div>'+sparkSVG(failSpark, 'var(--mag)')+'</div></div>'
-      + '<div class="k-tgt">'
+      + '<div class="k-tgt zone-'+z+'">'
       + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-25">−25</button>'
       + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="-5">−5</button>'
-      + '<input type="range" id="stTgt'+c.index+'" min="'+F_MIN+'" max="'+F_MAX+'" step="1" value="'+tgt+'">'
+      + '<input type="range" class="zoned" id="stTgt'+c.index+'" min="'+F_MIN+'" max="'+F_MAX+'" step="1" value="'+tgt+'">'
       + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="5">+5</button>'
       + '<button class="step" type="button" data-chip="'+c.index+'" data-delta="25">+25</button>'
       + '</div></div>';
@@ -1270,6 +1278,12 @@ function renderStation(d) {
         ST_LOCAL[i] = snapMhz(+inp.value);
         const freq = inp.closest('.k-chip')?.querySelector('.freq');
         if (freq) freq.childNodes[0].textContent = String(ST_LOCAL[i]);
+        const z = zoneOf(ST_LOCAL[i], F_SAFE_MAX);
+        const chip = inp.closest('.k-chip');
+        const row = inp.closest('.k-tgt');
+        if (chip) { chip.classList.toggle('zone-caution', z==='caution'); chip.classList.toggle('zone-blocked', z==='blocked'); }
+        if (row) { row.classList.toggle('zone-caution', z==='caution'); row.classList.toggle('zone-blocked', z==='blocked'); }
+        if (freq) freq.style.color = z==='blocked' ? 'var(--red)' : z==='caution' ? 'var(--amber)' : '';
       });
       inp.addEventListener('change', () => {
         const i = +inp.id.replace('stTgt','');
@@ -1278,8 +1292,21 @@ function renderStation(d) {
       });
     });
   }
+  chips.forEach(c => {
+    const el = host && host.querySelector('#stTgt'+c.index);
+    if (el) {
+      const pct = Math.max(0, Math.min(100, (F_SAFE_MAX - F_MIN) / (F_MAX - F_MIN) * 100));
+      const over = PSU_STATE && PSU_STATE.override && PSU_STATE.override.active;
+      const hot = over ? 'var(--amber)' : 'var(--red)';
+      el.style.background = 'linear-gradient(90deg, var(--green) 0%, var(--green) ' + pct + '%, ' + hot + ' ' + pct + '%, ' + hot + ' 100%)';
+    }
+  });
+  const blockedN = chips.filter(c => zoneOf(stTargetOf(c), F_SAFE_MAX) === 'blocked').length;
+  if ($('stApply')) $('stApply').disabled = blockedN > 0;
   const dirtyN = chips.filter(c => (ST_LOCAL[c.index] != null && ST_LOCAL[c.index] !== c.applied_mhz) || c.dirty).length;
-  if ($('stNote')) $('stNote').textContent = dirtyN ? (dirtyN + ' chip'+(dirtyN>1?'s':'')+' unsaved — Apply is live, Save writes, Revert restores the last saved targets') : '';
+  let note = dirtyN ? (dirtyN + ' chip'+(dirtyN>1?'s':'')+' unsaved — Apply is live, Save writes, Revert restores the last saved targets') : '';
+  if (blockedN) note = blockedN + ' chip'+(blockedN>1?'s are':' is')+' above ' + F_SAFE_MAX + ' MHz — that needs the PSU override (Power input, above).';
+  if ($('stNote')) $('stNote').textContent = note;
 }
 
 function gtDirty() {
@@ -1333,7 +1360,11 @@ async function stApply() {
     ST_LOCAL = {};
     $('stMsg').textContent = 'applied live ✓ (not saved yet)'; $('stMsg').className = 'msg ok';
     setTimeout(loadStation, 400);
-  } catch (e) { $('stMsg').textContent = 'apply failed: ' + e; $('stMsg').className = 'msg err'; }
+  } catch (e) {
+    const ack = /ack_required/.test(String(e));
+    $('stMsg').textContent = ack ? 'refused: a chip is above ' + F_SAFE_MAX + ' MHz — turn on the PSU override under Power input first' : 'apply failed: ' + e;
+    $('stMsg').className = 'msg err';
+  }
 }
 async function stSave() {
   $('stMsg').textContent = 'saving…'; $('stMsg').className = 'msg';

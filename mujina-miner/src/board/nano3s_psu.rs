@@ -43,6 +43,8 @@ pub const OVERRIDE_RAIL_MAX_MV: u32 = 4198;
 pub const OVERRIDE_RAIL_LIMIT_MV: u32 = 4200;
 /// Base clock ceiling with the override on (PLL3 = base + 60 = 580 MHz).
 pub const OVERRIDE_BASE_MAX_MHZ: u32 = 520;
+/// Per-chip ceiling with the override on: last 6 MHz step at or below 520.
+pub const OVERRIDE_CHIP_MAX_MHZ: u32 = 516;
 /// Board power ceiling no profile or override can exceed.
 pub const HARD_POWER_W: f64 = 160.0;
 /// USB-C PD trip. Stays even with the override on.
@@ -459,6 +461,23 @@ pub fn gate_setpoint(p: &PsuProfile, pd_contract_w: f64, rail_mv: Option<u32>, b
     gate
 }
 
+/// Gates absolute per-chip target clocks. Without the override, anything
+/// above [`SAFE_BASE_MAX_MHZ`] is `AckRequired`. With it on, the ceiling
+/// is [`OVERRIDE_CHIP_MAX_MHZ`] (516 MHz); above that is `OutOfRange`.
+pub fn gate_chip_targets(p: &PsuProfile, targets_mhz: &[u32]) -> Gate {
+    let over = p.override_active();
+    let mut gate = Gate::Ok;
+    for &mhz in targets_mhz {
+        if mhz > OVERRIDE_CHIP_MAX_MHZ {
+            return Gate::OutOfRange;
+        }
+        if mhz > SAFE_BASE_MAX_MHZ && !over {
+            gate = Gate::AckRequired;
+        }
+    }
+    gate
+}
+
 /// Clamps a rail request to what the profile allows (hard ceiling included).
 pub fn clamp_rail_mv(p: &PsuProfile, mv: i32) -> i32 {
     let max = if p.override_active() { OVERRIDE_RAIL_MAX_MV } else { SAFE_RAIL_MAX_MV } as i32;
@@ -796,5 +815,34 @@ mod tests {
         let back = apply_change(&d, &PsuChange { psu_type: Some(PsuType::FactoryUsbC), ..Default::default() }, 1).unwrap();
         assert_eq!(back.override_cap_w, Some(137.0));
         assert_eq!(back.declared_w, None);
+    }
+
+    #[test]
+    fn gate_chip_targets_needs_override_above_432() {
+        let safe = [432u32; 12];
+        let mut over_safe = safe;
+        over_safe[3] = 438;
+        let at_cap = {
+            let mut t = safe;
+            t[0] = OVERRIDE_CHIP_MAX_MHZ;
+            t
+        };
+        let too_high = {
+            let mut t = safe;
+            t[0] = OVERRIDE_CHIP_MAX_MHZ + 1;
+            t
+        };
+        let base = PsuProfile::default();
+        assert_eq!(gate_chip_targets(&base, &safe), Gate::Ok);
+        assert_eq!(gate_chip_targets(&base, &over_safe), Gate::AckRequired);
+        assert_eq!(gate_chip_targets(&base, &at_cap), Gate::AckRequired);
+        assert_eq!(gate_chip_targets(&base, &too_high), Gate::OutOfRange);
+        let mut p = base.clone();
+        p.ack = Some(PsuAck { version: ACK_VERSION, at_unix: 1 });
+        p.override_on = true;
+        assert!(p.override_active());
+        assert_eq!(gate_chip_targets(&p, &over_safe), Gate::Ok);
+        assert_eq!(gate_chip_targets(&p, &at_cap), Gate::Ok);
+        assert_eq!(gate_chip_targets(&p, &too_high), Gate::OutOfRange);
     }
 }
