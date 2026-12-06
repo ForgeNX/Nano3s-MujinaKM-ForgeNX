@@ -324,6 +324,12 @@ GitHub.
 - [Libreboard](https://github.com/256foundation/libreboard): 256
   Foundation's open-source mining control board
 
+## Credits
+
+The ixcanaan Nano 3S build is based on the IX Tech fork,
+[IxTechCrypto/mujina](https://github.com/IxTechCrypto/mujina), which is a
+fork of [256foundation/mujina](https://github.com/256foundation/mujina).
+
 ## License
 
 This project is licensed under the GNU General Public License v3.0 or
