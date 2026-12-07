@@ -1487,53 +1487,84 @@ static int run_stage5_ipc(void)
  * so a long-running session can't fill /sharefs. */
 #define IPC6_LOG_MAX_BYTES (2 * 1024 * 1024)
 
-/* Truncates /sharefs/ipc6.log in place once it exceeds IPC6_LOG_MAX_BYTES.
- * Called from the STATUS interval, so checked at most once every
- * STAGE6_STATUS_INTERVAL_SEC.
+/* Size cap for /sharefs/ipc6.log.
  *
- * Deliberately never closes/reopens fp: stage6_recv_handler() writes to
- * this same FILE* from the IPC library's own callback thread, with no
- * lock around those fprintf() calls (matching the rest of this file's
- * existing, tolerated risk level for interleaved log lines) -- closing
- * the stream here could race a concurrent write into a use-after-close.
- * ftruncate() + fseek() truncate the underlying file and reset the
- * write position without ever invalidating the stream, so a concurrent
- * fprintf() from the other thread stays safe (worst case, one line
- * lands right at the truncation point and reads oddly -- never a
- * crash). Relies on every fprintf(ctx->fp, ...) call site pairing with
- * an immediate fflush(), already true throughout this file, so there's
- * no unflushed buffered data to land at the wrong offset afterward. */
-static void ipc6_log_cap_size(FILE *fp)
+ * The old cap called ftruncate(fd, 0) and logged "ipc6.log truncated at N
+ * bytes" on success. On the device that line repeats after nearly every
+ * STATUS and N keeps climbing (22.6 MB on 2026-12-07), so on /sharefs the
+ * ftruncate reports success but does not shrink the file, and fstat on the
+ * open descriptor lags behind the real size.
+ *
+ * New approach, no ftruncate: when the log is over the cap, open a fresh
+ * file, rename it over /sharefs/ipc6.log, and dup2() it onto the descriptor
+ * behind the log stream. dup2() swaps the underlying open file description
+ * without closing the descriptor number, so the FILE* stays valid and the
+ * callback thread that writes to the same FILE* never sees a closed stream
+ * (worst case one line lands in the old file just before the swap). The old
+ * inode has no directory entry and no descriptor left, so /sharefs gets its
+ * space back. History before a rotation is dropped.
+ *
+ * Size comes from stat() on the path, with fstat() on the descriptor as a
+ * fallback. */
+#define IPC6_LOG_PATH "/sharefs/ipc6.log"
+#define IPC6_LOG_ROT_PATH "/sharefs/ipc6.log.rot"
+
+static int g_ipc6_rotate_failed_logged = 0;
+
+static long long ipc6_log_size_bytes(FILE *fp)
 {
 	struct stat st;
 
+	if (stat(IPC6_LOG_PATH, &st) == 0)
+		return (long long)st.st_size;
+	if (fp && fstat(fileno(fp), &st) == 0)
+		return (long long)st.st_size;
+	return -1;
+}
+
+/* Returns 0 on success, -1 on failure (log keeps appending to the old file). */
+static int ipc6_log_rotate(FILE *fp)
+{
+	int nfd;
+	int fd = fileno(fp);
+
+	fflush(fp);
+	nfd = open(IPC6_LOG_ROT_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0640);
+	if (nfd < 0)
+		return -1;
+	if (rename(IPC6_LOG_ROT_PATH, IPC6_LOG_PATH) != 0) {
+		close(nfd);
+		unlink(IPC6_LOG_ROT_PATH);
+		return -1;
+	}
+	if (dup2(nfd, fd) < 0) {
+		close(nfd);
+		return -1;
+	}
+	close(nfd);
+	return 0;
+}
+
+static void ipc6_log_cap_size(FILE *fp)
+{
+	long long size;
+
 	if (!fp)
 		return;
-
-	/* fstat(), not ftell(): live-tested on real hardware (2026-08-08)
-	 * and ftell() on this musl build did not reflect the file's true
-	 * on-disk size here, so the cap silently never fired. fstat()
-	 * asks the kernel for the actual current size directly, with no
-	 * dependency on the stream's own buffered/cached position. */
-	if (fstat(fileno(fp), &st) != 0) {
-		fprintf(fp, "ipc6_log_cap_size: fstat failed, errno=%d (%s)\n", errno, strerror(errno));
-		fflush(fp);
-		return;
-	}
-	if (st.st_size < IPC6_LOG_MAX_BYTES)
+	size = ipc6_log_size_bytes(fp);
+	if (size < IPC6_LOG_MAX_BYTES)
 		return;
 
-	if (ftruncate(fileno(fp), 0) == 0) {
-		fseek(fp, 0, SEEK_SET);
-		fprintf(fp, "ipc6.log truncated at %lld bytes (cap=%d)\n",
-			(long long)st.st_size, IPC6_LOG_MAX_BYTES);
+	if (ipc6_log_rotate(fp) == 0) {
+		g_ipc6_rotate_failed_logged = 0;
+		fprintf(fp, "ipc6.log rotated (previous %lld bytes, cap=%d)\n",
+			size, IPC6_LOG_MAX_BYTES);
 		fflush(fp);
-	} else {
-		/* Truncation failed -- can't write "at the start" of a file we
-		 * couldn't shrink, so this note just appends normally instead,
-		 * which itself demonstrates whether appends still work. */
-		fprintf(fp, "ipc6_log_cap_size: ftruncate failed at %lld bytes, errno=%d (%s)\n",
-			(long long)st.st_size, errno, strerror(errno));
+	} else if (!g_ipc6_rotate_failed_logged) {
+		/* Say it once, not after every STATUS. */
+		g_ipc6_rotate_failed_logged = 1;
+		fprintf(fp, "ipc6_log_cap_size: rotate failed at %lld bytes, errno=%d (%s)\n",
+			size, errno, strerror(errno));
 		fflush(fp);
 	}
 }
