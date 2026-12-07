@@ -5,3 +5,5 @@ rtos_core/vendor/
 /.cache/
 /bundle_tmp.bin
 *-bundle.bin
+/kdimg-out/
+__pycache__/

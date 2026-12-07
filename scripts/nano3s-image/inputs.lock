@@ -1,0 +1,11 @@
+# Pinned inputs for scripts/build_kdimg.sh. Format: name sha256 size url
+# IX Tech's last public full image. Only its boot partitions (= Canaan SDK
+# 2025012001 + zero padding) and its app_ubi file set are used.
+ix_base_kdimg 57983d3a3e9c833f64dc6340448ba6f5b59e7de67020f4b4a3b4d2d57558c1c5 129232128 https://github.com/IxTechCrypto/mujina/releases/download/v5.1.0/nano-mujina-v5.1.0-release.kdimg
+# Canaan's published Nano 3S SDK resources (Canaan-Creative/Avalon_Nano3s @ 04c84d3).
+canaan_sysimages 3bdb13a5a2c146a77d199b042158ae74b397f510abb285b1437586c3858a6638 27302935 https://github.com/Canaan-Creative/Avalon_Nano3s/raw/04c84d3/resource/sysimages_2025012001_21e0e59.tar.gz
+canaan_app 2157e17ac1e06da678c0a896b61b5858ae252c2a9615a82b516bf6adecbf49c0 2170451 https://github.com/Canaan-Creative/Avalon_Nano3s/raw/04c84d3/resource/app_25012001_85ce93f.tar.gz
+canaan_tools d3231dedbfcf9a64cc61d6df62d94bc776332ae5439626335be026fef5986515 8843105 https://github.com/Canaan-Creative/Avalon_Nano3s/raw/04c84d3/resource/tools_2025012201.tar.gz
+# Only for --stock-restore: Canaan's prebuilt tools/genimage links libcrypto.so.1.1,
+# which current distros no longer ship. Unpacked under the work dir, never installed.
+debian_libssl11 aadf8b4b197335645b230c2839b4517aa444fd2e8f434e5438c48a18857988f7 1565664 https://deb.debian.org/debian/pool/main/o/openssl/libssl1.1_1.1.1w-0+deb11u1_amd64.deb
