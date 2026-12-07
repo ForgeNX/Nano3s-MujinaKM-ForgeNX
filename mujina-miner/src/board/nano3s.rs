@@ -4775,10 +4775,24 @@ fn run_worker(
             // backstop or a chip fault while the override is on turns it
             // off, clears the acknowledgment and drops back to the factory
             // envelope -- clock first, then the rail (26 mV steps).
+            // Chip fault: judged once per fresh status (not per ~200 ms
+            // loop as in .12, which tripped after ~0.6 s) and only after
+            // CHIP_FAULT_HOLD_S of wall time. Chips the dead-chip watch is
+            // re-initialising are left to it. Power and thermal trips
+            // below still revert at once.
             let chip_fault = if psu_profile.override_active() {
-                let n = (st.chip_count as usize).min(NANO3S_STATUS_MAX_CHIPS);
-                let rates: Vec<(f32, f32)> = st.chips[..n].iter().map(|c| (c.ghsspd, c.spd_dh)).collect();
-                chip_fault_watch.tick(&rates, CHIP_COUNT)
+                if dead_chip_fresh {
+                    let n = (st.chip_count as usize).min(NANO3S_STATUS_MAX_CHIPS);
+                    let rates: Vec<(f32, f32)> = st.chips[..n].iter().map(|c| (c.ghsspd, c.spd_dh)).collect();
+                    let reading = if status_age_ms <= 60_000 {
+                        psu::classify_chips(&rates, CHIP_COUNT, dead_chip.recovering_chips())
+                    } else {
+                        psu::ChipReading::Unknown
+                    };
+                    chip_fault_watch.tick(worker_startup_instant.elapsed().as_secs_f64(), reading)
+                } else {
+                    false
+                }
             } else {
                 chip_fault_watch.reset();
                 false

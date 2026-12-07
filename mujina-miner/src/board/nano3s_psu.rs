@@ -66,8 +66,16 @@ pub const CAP_FRACTION: f64 = 0.93;
 pub const TRIP_FRACTION: f64 = 0.98;
 /// Override trip headroom above the user cap on Direct DC (130 -> 137).
 pub const OVERRIDE_TRIP_HEADROOM_W: f64 = 7.0;
-/// Status ticks (~15 s each) a chip must look dead before it counts as a fault.
-pub const CHIP_FAULT_TICKS: u32 = 3;
+/// Seconds of wall time a chip fault must persist before the override
+/// reverts. .12 counted worker loops (~200 ms) instead of status ticks, so
+/// three loops (~0.6 s) were enough.
+pub const CHIP_FAULT_HOLD_S: f64 = 45.0;
+/// Fault readings needed inside the hold (rtos_core sends one status
+/// every ~15 s).
+pub const CHIP_FAULT_MIN_READINGS: u32 = 3;
+/// Longest gap between two fault readings that still counts as the same
+/// fault: one missing status (~30 s gap) is bridged, two are not.
+pub const CHIP_FAULT_MAX_GAP_S: f64 = 35.0;
 
 pub const PSU_CONF_PATH: &str = "/data/userconfig/psu.conf";
 
@@ -485,30 +493,91 @@ pub fn clamp_rail_mv(p: &PsuProfile, mv: i32) -> i32 {
 }
 
 /// Tracks chips that stopped hashing while the rest of the chain runs.
+///
+/// Time-based: a fault counts only after it has lasted
+/// [`CHIP_FAULT_HOLD_S`] of wall time over at least
+/// [`CHIP_FAULT_MIN_READINGS`] fresh status readings. One bad reading trips
+/// nothing; one missing reading (stale status, a re-init, the SmartSpeed
+/// window) neither trips nor resets it; a healthy reading resets it.
 #[derive(Clone, Debug, Default)]
 pub struct ChipFaultWatch {
-    ticks: u32,
+    fault_since_s: Option<f64>,
+    last_fault_s: f64,
+    readings: u32,
+}
+
+/// What one status reading says about the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipReading {
+    /// Nothing to judge (no chip reports a real rate yet).
+    Unknown,
+    Healthy,
+    Fault,
+}
+
+/// Classifies one fresh status. `chips` is `(ghsspd, spd_dh)` per
+/// enumerated chip, `expected` the chain length, and `ignore` the chips
+/// the dead-chip recovery is re-initialising: their own missing
+/// telemetry is that path's job, not a reason to revert the override.
+pub fn classify_chips(chips: &[(f32, f32)], expected: usize, ignore: &[u8]) -> ChipReading {
+    let watched = |i: usize| !ignore.contains(&(i as u8));
+    // During the first SmartSpeed window every chip reports 0 GH/s and
+    // 100 % fail by formula; with no real rate anywhere there is nothing
+    // to judge.
+    if !chips.iter().enumerate().any(|(i, &(g, _))| watched(i) && g > 0.0) {
+        return ChipReading::Unknown;
+    }
+    let missing = !chips.is_empty() && (chips.len()..expected).any(watched);
+    let dead = chips
+        .iter()
+        .enumerate()
+        .any(|(i, &(g, f))| watched(i) && (g <= 0.0 || f >= 50.0));
+    if missing || dead { ChipReading::Fault } else { ChipReading::Healthy }
 }
 
 impl ChipFaultWatch {
-    /// One status tick. `chips` is `(ghsspd, spd_dh)` per enumerated chip;
-    /// `expected` is the chain length. During the first SmartSpeed window
-    /// every chip reports 0 GH/s and 100 % fail by formula, so a tick only
-    /// counts once at least one chip reports a real rate.
-    pub fn tick(&mut self, chips: &[(f32, f32)], expected: usize) -> bool {
-        let window_valid = chips.iter().any(|&(g, _)| g > 0.0);
-        let missing = !chips.is_empty() && chips.len() < expected;
-        let dead = window_valid && chips.iter().any(|&(g, f)| g <= 0.0 || f >= 50.0);
-        if window_valid && (missing || dead) {
-            self.ticks = self.ticks.saturating_add(1);
-        } else {
-            self.ticks = 0;
+    /// One fresh status reading at `now_s` (monotonic seconds). Call it
+    /// only when a new status has arrived, never per worker loop.
+    pub fn tick(&mut self, now_s: f64, reading: ChipReading) -> bool {
+        match reading {
+            // Nothing to judge: keep the fault clock, trip nothing.
+            ChipReading::Unknown => false,
+            ChipReading::Healthy => {
+                self.reset();
+                false
+            }
+            ChipReading::Fault => {
+                let continues = self
+                    .fault_since_s
+                    .is_some_and(|_| now_s - self.last_fault_s <= CHIP_FAULT_MAX_GAP_S);
+                if !continues {
+                    self.fault_since_s = Some(now_s);
+                    self.readings = 0;
+                }
+                self.readings = self.readings.saturating_add(1);
+                self.last_fault_s = now_s;
+                self.tripped(now_s)
+            }
         }
-        self.ticks >= CHIP_FAULT_TICKS
+    }
+
+    /// True once the fault has lasted long enough.
+    pub fn tripped(&self, now_s: f64) -> bool {
+        self.fault_since_s.is_some_and(|t| {
+            now_s - t >= CHIP_FAULT_HOLD_S
+                && self.readings >= CHIP_FAULT_MIN_READINGS
+                && now_s - self.last_fault_s <= CHIP_FAULT_MAX_GAP_S
+        })
+    }
+
+    /// Seconds the current fault has lasted, if any.
+    pub fn fault_age_s(&self, now_s: f64) -> Option<f64> {
+        self.fault_since_s.map(|t| now_s - t)
     }
 
     pub fn reset(&mut self) {
-        self.ticks = 0;
+        self.fault_since_s = None;
+        self.readings = 0;
     }
 }
 
@@ -737,24 +806,117 @@ mod tests {
         assert_eq!(revert_reason(true, 120.0, 137.0, 80.0, false), None);
     }
 
+    fn healthy() -> Vec<(f32, f32)> {
+        vec![(510.0, 1.2); 12]
+    }
+
+    fn chip_dead(i: usize) -> Vec<(f32, f32)> {
+        let mut v = healthy();
+        v[i] = (0.0, 100.0);
+        v
+    }
+
     #[test]
-    fn chip_fault_ignores_warmup_and_needs_three_ticks() {
+    fn chip_readings_are_classified() {
+        assert_eq!(classify_chips(&vec![(0.0, 100.0); 12], 12, &[]), ChipReading::Unknown);
+        assert_eq!(classify_chips(&[], 12, &[]), ChipReading::Unknown);
+        assert_eq!(classify_chips(&healthy(), 12, &[]), ChipReading::Healthy);
+        assert_eq!(classify_chips(&chip_dead(4), 12, &[]), ChipReading::Fault);
+        assert_eq!(classify_chips(&healthy()[..11], 12, &[]), ChipReading::Fault);
+        let mut weak = healthy();
+        weak[2] = (300.0, 55.0);
+        assert_eq!(classify_chips(&weak, 12, &[]), ChipReading::Fault);
+        // The chip the dead-chip recovery is re-initialising is not ours.
+        assert_eq!(classify_chips(&chip_dead(10), 12, &[10]), ChipReading::Healthy);
+        assert_eq!(classify_chips(&healthy()[..10], 12, &[10, 11]), ChipReading::Healthy);
+        // Another chip failing during that recovery still counts.
+        let mut two = chip_dead(10);
+        two[3] = (0.0, 100.0);
+        assert_eq!(classify_chips(&two, 12, &[10]), ChipReading::Fault);
+    }
+
+    #[test]
+    fn chip_fault_needs_45_seconds_not_three_loops() {
         let mut w = ChipFaultWatch::default();
-        let warm = vec![(0.0, 100.0); 12];
-        for _ in 0..10 {
-            assert!(!w.tick(&warm, 12));
+        let fault = classify_chips(&chip_dead(4), 12, &[]);
+        // The .12 bug: three readings 200 ms apart tripped it.
+        assert!(!w.tick(100.0, fault));
+        assert!(!w.tick(100.2, fault));
+        assert!(!w.tick(100.4, fault));
+        assert!(!w.tick(130.0, fault));
+        assert!(!w.tick(144.9, fault));
+        assert!(w.tick(145.0, fault), "45 s of fault over 5 readings trips");
+        // Status every ~15 s: trips at the 4th reading (45 s after the first).
+        let mut w = ChipFaultWatch::default();
+        for t in [0.0, 15.0, 30.0] {
+            assert!(!w.tick(t, fault));
         }
-        let mut one_dead = vec![(510.0, 1.2); 12];
-        one_dead[4] = (0.0, 100.0);
-        assert!(!w.tick(&one_dead, 12));
-        assert!(!w.tick(&one_dead, 12));
-        assert!(w.tick(&one_dead, 12));
-        let ok = vec![(510.0, 1.2); 12];
-        assert!(!w.tick(&ok, 12));
-        let eleven = vec![(510.0, 1.2); 11];
-        assert!(!w.tick(&eleven, 12));
-        assert!(!w.tick(&eleven, 12));
-        assert!(w.tick(&eleven, 12));
+        assert!(w.tick(45.0, fault));
+    }
+
+    #[test]
+    fn one_bad_or_missing_reading_neither_trips_nor_resets() {
+        let fault = ChipReading::Fault;
+        // A single bad reading among healthy ones never trips.
+        let mut w = ChipFaultWatch::default();
+        for i in 0..20 {
+            let t = i as f64 * 15.0;
+            let r = if i == 7 { fault } else { ChipReading::Healthy };
+            assert!(!w.tick(t, r));
+        }
+        // One missing status (no call, or an Unknown reading) keeps the fault going.
+        let mut w = ChipFaultWatch::default();
+        assert!(!w.tick(0.0, fault));
+        assert!(!w.tick(15.0, ChipReading::Unknown));
+        assert!(!w.tick(30.0, fault));
+        assert_eq!(w.fault_age_s(30.0), Some(30.0));
+        assert!(w.tick(45.0, fault));
+        // Two missing statuses in a row (>35 s gap) start it over.
+        let mut w = ChipFaultWatch::default();
+        assert!(!w.tick(0.0, fault));
+        assert!(!w.tick(15.0, fault));
+        assert!(!w.tick(60.0, fault));
+        assert_eq!(w.fault_age_s(60.0), Some(0.0));
+        assert!(!w.tick(90.0, fault));
+        assert!(w.tick(105.0, fault));
+        // A healthy reading resets.
+        let mut w = ChipFaultWatch::default();
+        for t in [0.0, 15.0, 30.0] {
+            w.tick(t, fault);
+        }
+        assert!(!w.tick(40.0, ChipReading::Healthy));
+        assert!(!w.tick(45.0, fault));
+        assert_eq!(w.fault_age_s(45.0), Some(0.0));
+    }
+
+    #[test]
+    fn a_dead_chip_reinit_does_not_revert_the_override_but_power_still_does() {
+        let mut w = ChipFaultWatch::default();
+        let mut t = 0.0;
+        // Chip 10 drops; the dead-chip watch starts its re-init at 60 s.
+        for _ in 0..3 {
+            assert!(!w.tick(t, classify_chips(&chip_dead(10), 12, &[])));
+            t += 15.0;
+        }
+        // While it is being recovered its own missing telemetry is ignored,
+        // through the re-enumeration (Unknown) and the warmup.
+        for i in 0..20 {
+            let chips = if i < 10 { vec![(0.0, 100.0); 12] } else { chip_dead(10) };
+            let fault = w.tick(t, classify_chips(&chips, 12, &[10]));
+            assert!(!fault);
+            assert_eq!(revert_reason(true, 120.0, 137.0, 80.0, fault), None);
+            t += 15.0;
+        }
+        // A real power or thermal trip still reverts at once, mid-recovery.
+        assert_eq!(revert_reason(true, 138.0, 137.0, 80.0, false), Some(RevertReason::PowerTrip));
+        assert_eq!(revert_reason(true, 120.0, 137.0, 97.5, false), Some(RevertReason::Thermal));
+        // If recovery gives up the chip is no longer ignored: 45 s later it trips.
+        let start = t;
+        while !w.tick(t, classify_chips(&chip_dead(10), 12, &[])) {
+            t += 15.0;
+            assert!(t - start <= 60.0);
+        }
+        assert!(t - start >= CHIP_FAULT_HOLD_S);
     }
 
     #[test]

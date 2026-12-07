@@ -129,6 +129,8 @@ pub struct Persisted {
     pub awaiting_result: bool,
     pub gave_up: bool,
     pub gave_up_chips: Vec<u8>,
+    /// Chips the pending recovery step is for (while `awaiting_result`).
+    pub recovering_chips: Vec<u8>,
     /// Last action and the uptime second it ran.
     pub last_action: Option<(String, u64)>,
 }
@@ -155,6 +157,7 @@ impl Persisted {
         out.push_str(&format!("awaiting_result={}\n", u8::from(self.awaiting_result)));
         out.push_str(&format!("gave_up={}\n", u8::from(self.gave_up)));
         out.push_str(&format!("gave_up_chips={}\n", join(&self.gave_up_chips)));
+        out.push_str(&format!("recovering_chips={}\n", join(&self.recovering_chips)));
         if let Some((what, at)) = &self.last_action {
             out.push_str(&format!("last_action={what}@{at}\n"));
         }
@@ -177,6 +180,7 @@ impl Persisted {
                 "awaiting_result" => p.awaiting_result = v == "1",
                 "gave_up" => p.gave_up = v == "1",
                 "gave_up_chips" => p.gave_up_chips = split(v),
+                "recovering_chips" => p.recovering_chips = split(v),
                 "last_action" => {
                     if let Some((what, at)) = v.rsplit_once('@')
                         && let Ok(at) = at.parse()
@@ -248,6 +252,13 @@ impl DeadChipGuard {
         &self.p
     }
 
+    /// Chips a chain re-init or minerd restart is currently trying to bring
+    /// back. The PSU override's chip-fault check ignores their own missing
+    /// telemetry until the step's result is known.
+    pub fn recovering_chips(&self) -> &[u8] {
+        if self.p.awaiting_result { &self.p.recovering_chips } else { &[] }
+    }
+
     /// The chain was reset or its clocks or rail changed: start warmup over.
     pub fn note_chain_reset(&mut self, now_s: u64) {
         self.warm_from_s = now_s;
@@ -260,6 +271,7 @@ impl DeadChipGuard {
         self.p.gave_up_chips.clear();
         self.p.failed_in_a_row = 0;
         self.p.awaiting_result = false;
+        self.p.recovering_chips.clear();
         self.p.reinit_at.clear();
         self.p.last_action = Some(("reset".into(), now_s));
         self.note_chain_reset(now_s);
@@ -295,6 +307,7 @@ impl DeadChipGuard {
         let any_dead = self.reasons.iter().any(Option::is_some);
         if self.p.awaiting_result && !any_dead {
             self.p.awaiting_result = false;
+            self.p.recovering_chips.clear();
             self.p.failed_in_a_row = 0;
             self.p.recovered_total = self.p.recovered_total.saturating_add(1);
             self.p.last_action = Some(("recovered".into(), now_s));
@@ -315,6 +328,7 @@ impl DeadChipGuard {
         let budget_left = self.p.reinit_at.len() < MAX_REINITS;
         let escalate = !budget_left || self.p.failed_in_a_row >= FAILED_REINITS_TO_ESCALATE;
         self.p.awaiting_result = true;
+        self.p.recovering_chips = ripe.clone();
         self.note_chain_reset(now_s);
         if !escalate {
             self.p.reinit_at.push(now_s);
@@ -333,6 +347,7 @@ impl DeadChipGuard {
             return Action::RestartMinerd { chips: ripe };
         }
         self.p.awaiting_result = false;
+        self.p.recovering_chips.clear();
         self.p.gave_up = true;
         self.p.gave_up_chips = ripe.clone();
         self.p.last_action = Some(("gave up".into(), now_s));
@@ -471,12 +486,14 @@ mod tests {
         let a = run(&mut g, &mut t, &chain(&[10]), 40);
         assert_eq!(a, Action::Reinit { chips: vec![10] });
         assert_eq!((t - start) / 15, u64::from(DEAD_TICKS));
+        assert_eq!(g.recovering_chips(), &[10], "the override check ignores chip 10 meanwhile");
         let s = g.status();
         assert_eq!(s.state, "recovering");
         assert_eq!((s.reinits_total, s.reinits_in_window), (1, 1));
         // Warmup again, then the chip is back: one recovery counted.
         let a = run(&mut g, &mut t, &good, 40);
         assert_eq!(a, Action::Recovered);
+        assert!(g.recovering_chips().is_empty());
         let s = g.status();
         assert_eq!((s.state.as_str(), s.recovered_total), ("ok", 1));
     }
@@ -500,6 +517,7 @@ mod tests {
         assert!(s.gave_up);
         assert_eq!(s.state, "gave_up");
         assert_eq!(s.gave_up_chips, vec![10]);
+        assert!(g.recovering_chips().is_empty(), "after giving up the override check sees the chip again");
         assert_eq!((s.reinits_total, s.restarts_total), (2, 1));
         assert!(s.message.contains("#10") && s.message.contains("Reboot"), "{}", s.message);
         // Stopped: no more actions however long it stays dead.
@@ -579,6 +597,7 @@ mod tests {
             awaiting_result: true,
             gave_up: true,
             gave_up_chips: vec![5, 10],
+            recovering_chips: vec![10],
             last_action: Some(("minerd restart".into(), 1200)),
         };
         assert_eq!(Persisted::from_text(&p.to_text()), p);

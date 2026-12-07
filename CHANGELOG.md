@@ -39,6 +39,12 @@
 - **Display**: the Karpuz page is dropped for now (it stays on the
   nano3s-karpuz-anim-v2 branch). `karpuz` and `ixlogo` fall back to the
   mujina logo; the IX Tech logo stays gone.
+- **PSU override chip-fault revert fixed**: .12 counted ~200 ms worker loops,
+  so a chip fault reverted the override after about 0.6 s. It is now judged
+  once per fresh status and needs 45 s of wall time over at least 3 fault
+  readings; one bad reading trips nothing, one missing reading resets nothing.
+  Chips the dead-chip recovery is re-initialising are ignored until its result
+  is known. Power and thermal trips still revert at once.
 - **No emojis** in the dashboard: warning signs, check marks, close
   crosses and the LED page's emoji labels are plain text now.
 
