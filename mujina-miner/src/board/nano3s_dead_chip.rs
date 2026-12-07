@@ -50,6 +50,9 @@ pub const FAILED_REINITS_TO_ESCALATE: u32 = 2;
 pub const RESTART_MIN_INTERVAL_S: u64 = 60 * 60;
 /// Where the state is kept across a minerd restart.
 pub const STATE_PATH: &str = "/tmp/mujina_dead_chip.state";
+/// This many dead chips at once is a whole-chain stall, not dead chips:
+/// it is left to `nano3s_chain_stall`, which escalates up to a reboot.
+pub const WHOLE_CHAIN_DEAD: usize = CHIPS / 2 + 1;
 
 /// Why a chip counts as dead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -294,6 +297,14 @@ impl DeadChipGuard {
             self.reasons[i] = dead_reason(chips.get(i), hashing);
         }
         if now_s.saturating_sub(self.warm_from_s) < WARMUP_S {
+            self.streak = [0; CHIPS];
+            return Action::None;
+        }
+        if self.reasons.iter().filter(|r| r.is_some()).count() >= WHOLE_CHAIN_DEAD {
+            // Most of the chain is gone at once (ixcanaan.12, 2026-12-06:
+            // 11 of 12 without telemetry for 15 h). The chain-stall guard
+            // owns that case; two guards re-initialising the same chain
+            // would fight over the warmup.
             self.streak = [0; CHIPS];
             return Action::None;
         }
@@ -567,6 +578,26 @@ mod tests {
         assert_eq!(run(&mut g, &mut t, &nojob, 100), Action::None);
         // A status without any chip is not 12 missing chips either.
         assert_eq!(run(&mut g, &mut t, &[], 100), Action::None);
+    }
+
+    #[test]
+    fn a_majority_of_dead_chips_is_left_to_the_chain_stall_guard() {
+        let mut g = DeadChipGuard::new(0, Persisted::default());
+        let mut t = 0;
+        // The .12 stall: every chip but #1 without telemetry.
+        let stalled = chain(&[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(run(&mut g, &mut t, &stalled, 200), Action::None);
+        assert_eq!(g.status().dead_chips.len(), 11, "still shown");
+        let seven = chain(&[0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(run(&mut g, &mut t, &seven, 200), Action::None);
+        // Six dead chips is still the dead-chip guard's job.
+        let six = chain(&[0, 1, 2, 3, 4, 5]);
+        assert!(matches!(run(&mut g, &mut t, &six, 200), Action::Reinit { .. }));
+        // Only five chips enumerated: seven missing.
+        let mut g = DeadChipGuard::new(0, Persisted::default());
+        let mut t = 0;
+        let five: Vec<ChipReading> = chain(&[]).into_iter().take(5).collect();
+        assert_eq!(run(&mut g, &mut t, &five, 200), Action::None);
     }
 
     #[test]

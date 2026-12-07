@@ -196,6 +196,8 @@ pub(crate) struct Nano3sDetail {
     pub best_share_diff: f64,
     /// Dead-chip watch and automatic recovery (see `nano3s_dead_chip`).
     pub dead_chip: crate::board::nano3s_dead_chip::DeadChipStatus,
+    /// Whole-chain stall watch and recovery (see `nano3s_chain_stall`).
+    pub chain_stall: crate::board::nano3s_chain_stall::ChainStallStatus,
 }
 
 static NANO3S_DETAIL: std::sync::Mutex<Option<Nano3sDetail>> = std::sync::Mutex::new(None);
@@ -221,6 +223,28 @@ pub(crate) fn write_dead_chip_reset() -> std::io::Result<()> {
 
 static DEAD_CHIP_STATUS: std::sync::Mutex<Option<crate::board::nano3s_dead_chip::DeadChipStatus>> =
     std::sync::Mutex::new(None);
+
+static CHAIN_STALL_STATUS: std::sync::Mutex<Option<crate::board::nano3s_chain_stall::ChainStallStatus>> =
+    std::sync::Mutex::new(None);
+
+/// Whole-chain stall watch state for `GET /api/v0/boards/{name}/chain-stall`.
+pub(crate) fn get_chain_stall_status() -> Option<crate::board::nano3s_chain_stall::ChainStallStatus> {
+    CHAIN_STALL_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn load_chain_stall_state() -> crate::board::nano3s_chain_stall::Persisted {
+    std::fs::read_to_string(crate::board::nano3s_chain_stall::STATE_PATH)
+        .map(|t| crate::board::nano3s_chain_stall::Persisted::from_text(&t))
+        .unwrap_or_default()
+}
+
+fn save_chain_stall_state(p: &crate::board::nano3s_chain_stall::Persisted) {
+    let path = crate::board::nano3s_chain_stall::STATE_PATH;
+    let tmp = format!("{path}.tmp");
+    if let Err(e) = std::fs::write(&tmp, p.to_text()).and_then(|_| std::fs::rename(&tmp, path)) {
+        eprintln!("[nano3s] chain-stall: could not save {path}: {e}");
+    }
+}
 
 fn load_dead_chip_state() -> crate::board::nano3s_dead_chip::Persisted {
     std::fs::read_to_string(crate::board::nano3s_dead_chip::STATE_PATH)
@@ -3739,6 +3763,23 @@ fn run_worker(
     }
     *DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(dead_chip.status());
 
+    // Whole-chain stall watch (ixcanaan.14): the .12 stall (11 of 12 chips
+    // without telemetry, no shares for 15 h, rtos_core still answering)
+    // slipped past the stale-status reboot and the dead-chip guard. See
+    // nano3s_chain_stall.rs for the evidence and the rules.
+    let mut chain_stall = crate::board::nano3s_chain_stall::ChainStallGuard::new(
+        uptime_secs(),
+        load_chain_stall_state(),
+    );
+    if chain_stall.persisted().stalled {
+        eprintln!("[nano3s] chain-stall: the chain was flagged stalled before this start; watching it");
+    }
+    *CHAIN_STALL_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(chain_stall.status());
+    let mut last_job_instant = std::time::Instant::now();
+    // Last chain rate seen while the chain was healthy, for the expected
+    // nonce interval (the RTOS rate freezes in a stall).
+    let mut chain_stall_nominal_ghs: f64 = 6000.0;
+
     // Chain re-init: rtos_core asserts RST, the harness cuts and restores
     // power, the chain re-enumerates, then the last clocks, rail and
     // per-chip offsets go back out and the current job is re-sent. Used by
@@ -3771,6 +3812,7 @@ fn run_worker(
                 }
             }
             dead_chip.note_chain_reset(uptime_secs() as u64);
+            chain_stall.note_chain_reset(uptime_secs());
             eprintln!("[nano3s] {who}: chain re-init complete");
         }};
     }
@@ -3847,6 +3889,9 @@ fn run_worker(
                 save_dead_chip_state(dead_chip.persisted());
                 *DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(dead_chip.status());
                 eprintln!("[nano3s] dead-chip: flag cleared, automatic recovery re-armed (via dashboard/API)");
+                chain_stall.reset_flag(uptime_secs());
+                save_chain_stall_state(chain_stall.persisted());
+                *CHAIN_STALL_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(chain_stall.status());
             }
             Some("chip_targets_save") => {
                 persist_chip_offsets(chip_offset_mhz);
@@ -4393,6 +4438,7 @@ fn run_worker(
                         Ok(ctx) => {
                             if let Some(ctx) = ctx {
                                 current_difficulty = difficulty_of(ctx.share_target);
+                                last_job_instant = std::time::Instant::now();
                                 jobs.insert(job_id, ctx);
                                 // Bound job history -- keep the last 4.
                                 if jobs.len() > 4 {
@@ -4537,6 +4583,7 @@ fn run_worker(
         if let Some(target_w) = power_target_w
             && !is_idle
             && !manual_pause
+            && !chain_stall.suspected()
             && std::time::Instant::now() >= next_fit
         {
             next_fit = std::time::Instant::now() + canaan::FIT_INTERVAL;
@@ -4766,6 +4813,99 @@ fn run_worker(
                         unsafe { nano3s_ipc_close() };
                         eprintln!("[nano3s] dead-chip: exiting for a supervised restart");
                         std::process::exit(75);
+                    }
+                    _ => {}
+                }
+            }
+
+            // Whole-chain stall watch: every loop (it keeps its own clock),
+            // with the chain reading only when a fresh STATUS landed.
+            {
+                let now_s = uptime_secs();
+                let n = (st.chip_count as usize).min(NANO3S_STATUS_MAX_CHIPS);
+                let fresh = (dead_chip_fresh && status_age_ms <= 60_000).then(|| {
+                    crate::board::nano3s_chain_stall::ChainReading {
+                        chips: n,
+                        no_telemetry: st.chips[..n]
+                            .iter()
+                            .filter(|c| !(c.temp_c >= 0.0) || !(c.volt_mv > 0.0))
+                            .count(),
+                        ghsspd: st.ghsspd as f32,
+                    }
+                });
+                if let Some(r) = fresh
+                    && r.no_telemetry == 0
+                    && r.chips == crate::board::nano3s_chain_stall::CHIPS
+                    && st.ghsmm > 1000
+                    && !chain_stall.suspected()
+                {
+                    chain_stall_nominal_ghs = st.ghsmm as f64;
+                }
+                let expected = (current_difficulty > 0.0)
+                    .then(|| current_difficulty * 4_294_967_296.0 / (chain_stall_nominal_ghs * 1e9));
+                let mining = !is_idle && !manual_pause && current_task.is_some() && st.paused == 0;
+                let was_stalled = chain_stall.persisted().stalled;
+                let action = chain_stall.tick(crate::board::nano3s_chain_stall::Sample {
+                    now_s,
+                    mining,
+                    nonces: u64::from(shares_found),
+                    job_age_s: last_job_instant.elapsed().as_secs_f64(),
+                    expected_nonce_interval_s: expected,
+                    fresh,
+                });
+                use crate::board::nano3s_chain_stall::Action as StallAction;
+                let cs = chain_stall.status();
+                let why = || {
+                    let t: Vec<&str> = cs.last_trigger.iter().map(|s| s.as_str()).collect();
+                    format!(
+                        "{} (no nonce for {}s, {} chip(s) without telemetry, {} STATUS in {}s)",
+                        t.join(", "),
+                        cs.last_nonce_age_s.unwrap_or(0),
+                        cs.chips_without_telemetry,
+                        cs.status_in_window,
+                        crate::board::nano3s_chain_stall::STARVED_WINDOW_S
+                    )
+                };
+                match &action {
+                    StallAction::None => {}
+                    StallAction::Recovered => eprintln!(
+                        "[nano3s] chain-stall: chain mining again after recovery (recovered {} time(s))",
+                        cs.recovered_total
+                    ),
+                    StallAction::Reinit => {
+                        eprintln!("[nano3s] CHAIN STALL: {} -> chain re-init", why())
+                    }
+                    StallAction::RestartMinerd => {
+                        eprintln!("[nano3s] CHAIN STALL: {} still stalled after re-init -> restarting minerd", why())
+                    }
+                    StallAction::Reboot => {
+                        eprintln!("[nano3s] CHAIN STALL: {} still stalled after minerd restart -> reboot", why())
+                    }
+                }
+                if action != StallAction::None || was_stalled != chain_stall.persisted().stalled {
+                    save_chain_stall_state(chain_stall.persisted());
+                }
+                *CHAIN_STALL_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(cs);
+                match action {
+                    StallAction::Reinit => {
+                        reinit_chain!("chain-stall");
+                        dead_chip_settings = (last_applied_pll_freq, last_applied_voltage_mv, chip_offset_mhz);
+                    }
+                    StallAction::RestartMinerd => {
+                        let rc = unsafe { nano3s_ipc_pause() };
+                        if rc != 0 {
+                            eprintln!("[nano3s] chain-stall: pre-restart nano3s_ipc_pause failed");
+                        }
+                        write_harness_control("pause");
+                        led.off();
+                        unsafe { nano3s_ipc_close() };
+                        eprintln!("[nano3s] chain-stall: exiting for a supervised restart");
+                        std::process::exit(75);
+                    }
+                    StallAction::Reboot => {
+                        // Rate-limited to one per hour by its /data marker;
+                        // if suppressed it returns and the flag stays up.
+                        request_recovery_reboot("chain_stall");
                     }
                     _ => {}
                 }
@@ -5544,6 +5684,7 @@ fn run_worker(
                 job_id: current_job_id,
                 best_share_diff: *BEST_SHARE_DIFF.lock().unwrap_or_else(|e| e.into_inner()),
                 dead_chip: dead_chip.status(),
+                chain_stall: chain_stall.status(),
             };
             if let Ok(mut d) = NANO3S_DETAIL.lock() {
                 *d = Some(detail.clone());

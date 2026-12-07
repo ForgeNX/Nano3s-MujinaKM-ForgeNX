@@ -312,6 +312,7 @@ function render(d) {
 
   let html = '';
 
+  html += chainStallBanner(d.chain_stall);
   html += deadChipBanner(d.dead_chip);
   const deadSet = new Set(((d.dead_chip && d.dead_chip.dead_chips) || []).map(x => x.chip));
 
@@ -399,6 +400,23 @@ function deadChipBanner(dc) {
   const label = { watching: 'Chip not responding', recovering: 'Recovering', gave_up: 'Recovery stopped' }[dc.state] || dc.state;
   const reset = dc.state === 'gave_up' ? '<button type="button" onclick="resetDeadChip(this)">Re-arm recovery</button>' : '';
   return `<div class="deadchip ${dc.state}"><span><span class="dc-state">${label}</span>${esc(dc.message || '')}</span><span class="dc-counts">re-inits ${n(dc.reinits_in_window)}/${n(dc.max_reinits_in_window)} in 30 min · total ${n(dc.reinits_total)} · minerd restarts ${n(dc.restarts_total)} · recovered ${n(dc.recovered_total)}</span>${reset}</div>`;
+}
+
+// Whole-chain stall watch (GET /api/v0/boards/nano3s-0/chain-stall has the
+// same object). Shown while a stall is suspected or flagged, and as a
+// counters line once any recovery ran.
+function chainStallBanner(cs) {
+  if (!cs || !cs.state) return '';
+  const counts = `re-inits ${n(cs.reinits_total)} · minerd restarts ${n(cs.restarts_total)} · reboots ${n(cs.reboots_asked_total)} · recovered ${n(cs.recovered_total)}`;
+  if (cs.state === 'ok' || cs.state === 'warmup') {
+    if (!(cs.reinits_total || cs.restarts_total || cs.reboots_asked_total)) return '';
+    return `<div class="deadchip" style="border-color:var(--line);background:none"><span><span class="dc-state" style="color:var(--dim)">Chain</span>${esc(cs.message || '')}</span><span class="dc-counts">${counts}</span></div>`;
+  }
+  const label = { suspect: 'Chain stall suspected', recovering: 'Chain recovering', stalled: 'Chain stalled' }[cs.state] || cs.state;
+  const cls = cs.state === 'stalled' ? 'gave_up' : cs.state;
+  const reset = cs.state === 'stalled' ? '<button type="button" onclick="resetDeadChip(this)">Re-arm recovery</button>' : '';
+  const age = cs.last_nonce_age_s != null ? ` · last nonce ${n(cs.last_nonce_age_s)} s ago` : '';
+  return `<div class="deadchip ${cls}"><span><span class="dc-state">${label}</span>${esc(cs.message || '')}</span><span class="dc-counts">${n(cs.chips_without_telemetry)} chip(s) without telemetry · ${n(cs.status_in_window)} status in 5 min${age} · ${counts}</span>${reset}</div>`;
 }
 
 function esc(t) {

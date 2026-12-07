@@ -2234,6 +2234,9 @@ function checkAlerts(d) {
   if (dc && dc.state === 'gave_up') alerts.push('Chip ' + (dc.gave_up_chips || []).map(c => '#' + c).join(', ') + ' not responding, automatic recovery stopped: reboot needed (see Info)');
   else if (dc && dc.state === 'recovering') alerts.push('Dead chip: ' + (dc.last_action || 'recovery') + ' ran, checking chips');
   else if (dc && dc.state === 'watching') alerts.push('Chip ' + (dc.dead_chips || []).map(c => '#' + c.chip).join(', ') + ' not responding');
+  const cs = DETAIL_CACHE && DETAIL_CACHE.chain_stall;
+  if (cs && cs.state === 'stalled') alerts.push('Chain stalled (' + ((cs.signals && cs.signals.length ? cs.signals : cs.last_trigger) || []).join(', ').replace(/_/g, ' ') + '), recovery: ' + (cs.last_action || 'starting') + ' (see Info)');
+  else if (cs && cs.state === 'recovering') alerts.push('Chain stall: ' + (cs.last_action || 'recovery') + ' ran, checking the chain');
   if (alerts.length) { banner.classList.add('show'); text.textContent = alerts.join(' · '); }
   else banner.classList.remove('show');
 }

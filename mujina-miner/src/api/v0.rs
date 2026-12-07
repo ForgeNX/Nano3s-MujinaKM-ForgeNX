@@ -59,6 +59,7 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(post_board_chip_targets_revert))
         .routes(routes!(get_board_chip_health))
         .routes(routes!(post_board_chip_health_reset))
+        .routes(routes!(get_board_chain_stall))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
         .routes(routes!(get_board_psu, patch_board_psu))
@@ -660,8 +661,45 @@ async fn get_board_chip_health(
     }
 }
 
+/// Whole-chain stall watch: the `stalled` flag, the signals that are true
+/// now and that started the last recovery step, and the re-init, restart
+/// and reboot counters. `POST .../chip-health/reset` clears it as well.
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/chain-stall",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Chain-stall watch state", body = crate::board::nano3s_chain_stall::ChainStallStatus),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = SERVICE_UNAVAILABLE, description = "The board worker has not started yet"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver has no chain-stall watch"),
+    ),
+)]
+async fn get_board_chain_stall(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<crate::board::nano3s_chain_stall::ChainStallStatus>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::get_chain_stall_status()
+            .map(Json)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
 /// Clear the "automatic recovery stopped" flag and re-arm the dead-chip
-/// watch (after a chip was dealt with by hand).
+/// watch (after a chip was dealt with by hand). Also clears the chain-stall
+/// flag and its re-init budget.
 #[utoipa::path(
     post,
     path = "/boards/{name}/chip-health/reset",
