@@ -16,7 +16,7 @@
 </head>
 <body>
 <h1>K230 web flasher: local test page</h1>
-<p class="warn">Local testing only. Flashing writes the whole SPI NAND, including /data (Wi-Fi, pool settings and the factory calibration). Serve this folder over http://localhost or https. WebUSB needs Chrome or Edge on a desktop.</p>
+<p class="warn">Local testing only. Flashing writes the whole SPI NAND, including /data (Wi-Fi, pool settings and the factory calibration). Serve this folder over http://localhost or https. WebUSB needs Chrome, Edge or Brave on a desktop.</p>
 <p id="support"></p>
 
 <fieldset>
@@ -50,7 +50,7 @@ const $ = (id) => document.getElementById(id);
 const log = (line) => { $('log').textContent += line + '\n'; $('log').scrollTop = 1e9; };
 let device = null, file = null, abort = null;
 
-$('support').textContent = isSupported() ? 'WebUSB is available.' : 'WebUSB is not available here (needs Chrome or Edge on desktop, over https or localhost).';
+$('support').textContent = isSupported() ? 'WebUSB is available.' : 'WebUSB is not available here (needs Chrome, Edge or Brave on desktop, over https or localhost).';
 
 function update() {
   const ok = device && file && /^[0-9a-f]{64}$/i.test($('sha').value.trim()) && $('ack').checked && !abort;

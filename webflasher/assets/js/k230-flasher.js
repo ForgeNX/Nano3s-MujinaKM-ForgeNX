@@ -81,7 +81,7 @@ export function isSupported() {
 /** Ask the browser for the K230 in flashing mode (USB 29F1:0230). Needs a user gesture. */
 export function connect() {
   if (!isSupported()) {
-    return Promise.reject(namedError('NotSupportedError', 'WebUSB is not available here. Use Chrome or Edge on a desktop computer, over https.'));
+    return Promise.reject(namedError('NotSupportedError', 'WebUSB is not available here. Use Chrome, Edge or Brave on a desktop computer, over https. On Windows the K230 also needs the WinUSB driver (install it with Zadig).'));
   }
   return navigator.usb.requestDevice({ filters: [{ vendorId: VENDOR_ID, productId: PRODUCT_ID }] });
 }
