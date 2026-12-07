@@ -131,6 +131,14 @@
   .bar span { display: block; height: 100%; }
   .domain-cell { display: flex; align-items: center; justify-content: flex-end; gap: 0; }
 
+  .deadchip { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--amber); background: rgba(255,176,0,.08); font-size: 12px; letter-spacing: .04em; display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .deadchip.gave_up { border-color: var(--red); background: rgba(255,59,92,.10); }
+  .deadchip .dc-state { font-family: 'Orbitron', sans-serif; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--amber); margin-right: 10px; }
+  .deadchip.gave_up .dc-state { color: var(--red); }
+  .deadchip .dc-counts { color: var(--dim); font-size: 11px; }
+  .deadchip button { background: transparent; border: 1px solid var(--red); color: var(--red); padding: 6px 12px; font: inherit; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+  tr.dead td { color: var(--red); }
+  tr.dead td.chip-name::after { content: 'DEAD'; margin-left: 8px; padding: 1px 5px; border: 1px solid var(--red); font-size: 9px; letter-spacing: .12em; }
   .msg { padding: 40px; text-align: center; color: var(--dim); font-size: 13px; letter-spacing: .05em; }
   .msg.err { color: var(--red); }
 
@@ -304,6 +312,9 @@ function render(d) {
 
   let html = '';
 
+  html += deadChipBanner(d.dead_chip);
+  const deadSet = new Set(((d.dead_chip && d.dead_chip.dead_chips) || []).map(x => x.chip));
+
   html += '<div class="sec">Chain Summary</div>';
   html += '<div class="grid">';
   html += stat('Hashrate (real)', f1(d.ghsspd), 'GH/s', 'cyan');
@@ -360,7 +371,7 @@ function render(d) {
   (d.chips || []).forEach(c => {
     const cntTotal = (c.pll_cnt || []).reduce((a, b) => a + b, 0);
     const dhColor = c.spd_dh > 20 ? 'var(--red)' : (c.spd_dh > 10 ? 'var(--amber)' : 'var(--green)');
-    html += '<tr>';
+    html += deadSet.has(c.chip) ? '<tr class="dead">' : '<tr>';
     html += `<td class="chip-name">chip${c.chip}</td>`;
     html += `<td>${f1(c.temp_c)}</td>`;
     html += `<td>${f1(c.volt_mv)}</td>`;
@@ -376,6 +387,34 @@ function render(d) {
   html += '</tbody></table></div>';
 
   $('body').innerHTML = html;
+}
+
+// Dead-chip watch (GET /api/v0/boards/nano3s-0/chip-health has the same
+// object). Shown only when something is or was wrong.
+function deadChipBanner(dc) {
+  if (!dc || !dc.state || dc.state === 'ok') {
+    if (!dc || !(dc.reinits_total || dc.restarts_total)) return '';
+    return `<div class="deadchip" style="border-color:var(--line);background:none"><span><span class="dc-state" style="color:var(--dim)">Chip health</span>All chips responding.</span><span class="dc-counts">re-inits ${n(dc.reinits_total)} · minerd restarts ${n(dc.restarts_total)} · recovered ${n(dc.recovered_total)}</span></div>`;
+  }
+  const label = { watching: 'Chip not responding', recovering: 'Recovering', gave_up: 'Recovery stopped' }[dc.state] || dc.state;
+  const reset = dc.state === 'gave_up' ? '<button type="button" onclick="resetDeadChip(this)">Re-arm recovery</button>' : '';
+  return `<div class="deadchip ${dc.state}"><span><span class="dc-state">${label}</span>${esc(dc.message || '')}</span><span class="dc-counts">re-inits ${n(dc.reinits_in_window)}/${n(dc.max_reinits_in_window)} in 30 min · total ${n(dc.reinits_total)} · minerd restarts ${n(dc.restarts_total)} · recovered ${n(dc.recovered_total)}</span>${reset}</div>`;
+}
+
+function esc(t) {
+  return String(t).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+async function resetDeadChip(btn) {
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/v0/boards/nano3s-0/chip-health/reset', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    btn.textContent = 'Re-armed';
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Failed: ' + e.message;
+  }
 }
 
 function stat(label, val, unit, cls) {

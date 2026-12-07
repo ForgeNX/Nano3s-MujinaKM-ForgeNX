@@ -57,6 +57,8 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(get_board_chip_targets, patch_board_chip_targets))
         .routes(routes!(post_board_chip_targets_save))
         .routes(routes!(post_board_chip_targets_revert))
+        .routes(routes!(get_board_chip_health))
+        .routes(routes!(post_board_chip_health_reset))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
         .routes(routes!(get_board_psu, patch_board_psu))
@@ -555,6 +557,74 @@ async fn post_board_chip_targets_revert(
     {
         crate::board::nano3s::write_chip_targets_revert()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Dead-chip watch: chips that stopped responding, the automatic recovery
+/// state (`ok`, `watching`, `recovering`, `gave_up`) and its counters.
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/chip-health",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Dead-chip watch state", body = crate::board::nano3s_dead_chip::DeadChipStatus),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = SERVICE_UNAVAILABLE, description = "The board worker has not started yet"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver has no dead-chip watch"),
+    ),
+)]
+async fn get_board_chip_health(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<crate::board::nano3s_dead_chip::DeadChipStatus>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::get_dead_chip_status()
+            .map(Json)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Clear the "automatic recovery stopped" flag and re-arm the dead-chip
+/// watch (after a chip was dealt with by hand).
+#[utoipa::path(
+    post,
+    path = "/boards/{name}/chip-health/reset",
+    tag = "boards",
+    params(
+        ("name" = String, Path, description = "Board name"),
+    ),
+    responses(
+        (status = OK, description = "Flag cleared; applies on the worker's next loop"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "This build's board driver has no dead-chip watch"),
+    ),
+)]
+async fn post_board_chip_health_reset(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::write_dead_chip_reset().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(StatusCode::OK)
     }
     #[cfg(not(feature = "nano3s"))]

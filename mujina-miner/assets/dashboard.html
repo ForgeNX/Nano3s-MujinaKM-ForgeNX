@@ -2217,6 +2217,10 @@ function checkAlerts(d) {
     if (b.asic_c != null && b.asic_c >= alertAt) alerts.push(b.board_name + ' ASIC Temp High (' + (typeof b.asic_c === 'number' ? b.asic_c.toFixed(1) : b.asic_c) + '°C' + (limit != null ? ', limit ' + limit.toFixed(0) + '°C' : '') + ')');
     if (b.fail_rate_pct != null && b.fail_rate_pct >= 35) alerts.push(b.board_name + ' SmartSpeed Fail Rate High (' + (typeof b.fail_rate_pct === 'number' ? b.fail_rate_pct.toFixed(1) : b.fail_rate_pct) + '%)');
   });
+  const dc = DETAIL_CACHE && DETAIL_CACHE.dead_chip;
+  if (dc && dc.state === 'gave_up') alerts.push('Chip ' + (dc.gave_up_chips || []).map(c => '#' + c).join(', ') + ' not responding, automatic recovery stopped: reboot needed (see Info)');
+  else if (dc && dc.state === 'recovering') alerts.push('Dead chip: ' + (dc.last_action || 'recovery') + ' ran, checking chips');
+  else if (dc && dc.state === 'watching') alerts.push('Chip ' + (dc.dead_chips || []).map(c => '#' + c.chip).join(', ') + ' not responding');
   if (alerts.length) { banner.classList.add('show'); text.textContent = '⚠️ ' + alerts.join(' · '); }
   else banner.classList.remove('show');
 }

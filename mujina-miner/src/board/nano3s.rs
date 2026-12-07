@@ -194,6 +194,8 @@ pub(crate) struct Nano3sDetail {
     /// (session-scoped, resets on restart), regardless of whether it
     /// cleared the pool's share target. See [`BEST_SHARE_DIFF`].
     pub best_share_diff: f64,
+    /// Dead-chip watch and automatic recovery (see `nano3s_dead_chip`).
+    pub dead_chip: crate::board::nano3s_dead_chip::DeadChipStatus,
 }
 
 static NANO3S_DETAIL: std::sync::Mutex<Option<Nano3sDetail>> = std::sync::Mutex::new(None);
@@ -208,6 +210,32 @@ static BEST_SHARE_DIFF: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
 /// Latest full detail snapshot, or `None` if no STATUS has arrived yet
 /// (e.g. IPC not connected). Called from `dashboard.rs`'s `/nano3s-detail`
 /// route.
+pub(crate) fn get_dead_chip_status() -> Option<crate::board::nano3s_dead_chip::DeadChipStatus> {
+    DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Clears the dead-chip "gave up" flag and re-arms automatic recovery.
+pub(crate) fn write_dead_chip_reset() -> std::io::Result<()> {
+    queue_control("dead_chip_reset")
+}
+
+static DEAD_CHIP_STATUS: std::sync::Mutex<Option<crate::board::nano3s_dead_chip::DeadChipStatus>> =
+    std::sync::Mutex::new(None);
+
+fn load_dead_chip_state() -> crate::board::nano3s_dead_chip::Persisted {
+    std::fs::read_to_string(crate::board::nano3s_dead_chip::STATE_PATH)
+        .map(|t| crate::board::nano3s_dead_chip::Persisted::from_text(&t))
+        .unwrap_or_default()
+}
+
+fn save_dead_chip_state(p: &crate::board::nano3s_dead_chip::Persisted) {
+    let path = crate::board::nano3s_dead_chip::STATE_PATH;
+    let tmp = format!("{path}.tmp");
+    if let Err(e) = std::fs::write(&tmp, p.to_text()).and_then(|_| std::fs::rename(&tmp, path)) {
+        eprintln!("[nano3s] dead-chip: could not save {path}: {e}");
+    }
+}
+
 pub(crate) fn get_detail_snapshot() -> Option<Nano3sDetail> {
     NANO3S_DETAIL
         .lock()
@@ -3681,6 +3709,59 @@ fn run_worker(
         chip_offset_mhz,
     );
 
+    // Dead-chip watch (ixcanaan.13). Runs whether or not the auto-tuner is
+    // on; see nano3s_dead_chip.rs for the chip 10 evidence and the rules.
+    let mut dead_chip = crate::board::nano3s_dead_chip::DeadChipGuard::new(
+        uptime_secs() as u64,
+        load_dead_chip_state(),
+    );
+    let mut dead_chip_prev_age_ms: u64 = u64::MAX;
+    let mut dead_chip_was_mining = false;
+    let mut dead_chip_settings = (last_applied_pll_freq, last_applied_voltage_mv, chip_offset_mhz);
+    if dead_chip.persisted().gave_up {
+        eprintln!(
+            "[nano3s] dead-chip: automatic recovery stopped earlier for chip(s) {:?}; reboot or reset it",
+            dead_chip.persisted().gave_up_chips
+        );
+    }
+    *DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(dead_chip.status());
+
+    // Chain re-init: rtos_core asserts RST, the harness cuts and restores
+    // power, the chain re-enumerates, then the last clocks, rail and
+    // per-chip offsets go back out and the current job is re-sent. Used by
+    // the stalled-hashrate tuner path and the dead-chip watch.
+    macro_rules! reinit_chain {
+        ($who:expr) => {{
+            let who: &str = $who;
+            let rc = unsafe { nano3s_ipc_pause() };
+            if rc != 0 {
+                eprintln!("[nano3s] {who}: pre-reinit nano3s_ipc_pause failed");
+            }
+            write_harness_control("pause");
+            std::thread::sleep(Duration::from_secs(2));
+            resume_from_idle();
+            reapply_chain_tuning(
+                last_applied_pll_freq,
+                last_applied_voltage_mv,
+                &chip_offset_mhz,
+                &format!("{who} chain re-init"),
+            );
+            if let Some(task) = current_task.as_ref() {
+                let job_id = job_id_counter.fetch_add(1, Ordering::Relaxed);
+                match send_task_to_chain(job_id, task, true) {
+                    Ok(Some(ctx)) => {
+                        jobs.insert(job_id, ctx);
+                        current_job_id = Some(job_id);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("[nano3s] {who}: post-reinit send_task_to_chain failed: {e}"),
+                }
+            }
+            dead_chip.note_chain_reset(uptime_secs() as u64);
+            eprintln!("[nano3s] {who}: chain re-init complete");
+        }};
+    }
+
     loop {
         rail_poll();
         if let Some(f) = pending_mode
@@ -3747,6 +3828,12 @@ fn run_worker(
                     }
                     None => eprintln!("[nano3s] malformed chip_targets directive: {s}"),
                 }
+            }
+            Some("dead_chip_reset") => {
+                dead_chip.reset_flag(uptime_secs() as u64);
+                save_dead_chip_state(dead_chip.persisted());
+                *DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(dead_chip.status());
+                eprintln!("[nano3s] dead-chip: flag cleared, automatic recovery re-armed (via dashboard/API)");
             }
             Some("chip_targets_save") => {
                 persist_chip_offsets(chip_offset_mhz);
@@ -4537,6 +4624,119 @@ fn run_worker(
                 last_pd_ceiling_logged_w = Some(pd_ceiling_w);
             }
 
+            // Dead-chip watch: one tick per fresh IPC_MSG_STATUS (~15 s;
+            // the age drops when a new one lands). Idle, paused, jobless
+            // or stale ticks judge nothing, and a chain start, a re-init
+            // or any clock, rail or offset change restarts the warmup.
+            let dead_chip_fresh = status_age_ms < dead_chip_prev_age_ms;
+            dead_chip_prev_age_ms = status_age_ms;
+            if dead_chip_fresh {
+                let now_s = uptime_secs() as u64;
+                let mining = !is_idle
+                    && !manual_pause
+                    && current_task.is_some()
+                    && st.paused == 0
+                    && status_age_ms <= 60_000;
+                let settings = (last_applied_pll_freq, last_applied_voltage_mv, chip_offset_mhz);
+                if (mining && !dead_chip_was_mining) || settings != dead_chip_settings {
+                    dead_chip.note_chain_reset(now_s);
+                }
+                dead_chip_was_mining = mining;
+                dead_chip_settings = settings;
+                let n = (st.chip_count as usize).min(NANO3S_STATUS_MAX_CHIPS);
+                let readings: Vec<crate::board::nano3s_dead_chip::ChipReading> = st.chips[..n]
+                    .iter()
+                    .map(|c| crate::board::nano3s_dead_chip::ChipReading {
+                        temp_c: c.temp_c,
+                        volt_mv: c.volt_mv,
+                        ghsspd: c.ghsspd,
+                        spd_dh: c.spd_dh,
+                    })
+                    .collect();
+                use crate::board::nano3s_dead_chip::Action as DeadAction;
+                let describe = |chips: &[u8]| {
+                    chips
+                        .iter()
+                        .map(|&i| {
+                            let why = crate::board::nano3s_dead_chip::dead_reason(
+                                readings.get(i as usize),
+                                readings.iter().any(|r| r.ghsspd > 0.0),
+                            )
+                            .map_or("dead", |r| r.as_str());
+                            match readings.get(i as usize) {
+                                Some(r) => format!(
+                                    "#{i} ({why}: {:.0} C, {:.0} mV, {:.0} GH/s, {:.0} % fail)",
+                                    r.temp_c, r.volt_mv, r.ghsspd, r.spd_dh
+                                ),
+                                None => format!("#{i} ({why})"),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let action = dead_chip.tick(now_s, &readings, mining);
+                match &action {
+                    DeadAction::None => {}
+                    DeadAction::Recovered => {
+                        eprintln!(
+                            "[nano3s] dead-chip: all {} chips responding again after recovery (recovered {} time(s))",
+                            readings.len(),
+                            dead_chip.persisted().recovered_total
+                        );
+                    }
+                    DeadAction::Reinit { chips } => {
+                        let p = dead_chip.persisted();
+                        eprintln!(
+                            "[nano3s] DEAD CHIP: {} for {} status ticks -> chain re-init {}/{} in 30 min",
+                            describe(chips),
+                            crate::board::nano3s_dead_chip::DEAD_TICKS,
+                            p.reinit_at.len(),
+                            crate::board::nano3s_dead_chip::MAX_REINITS
+                        );
+                    }
+                    DeadAction::RestartMinerd { chips } => {
+                        eprintln!(
+                            "[nano3s] DEAD CHIP: {} still dead after chain re-init(s) -> restarting minerd",
+                            describe(chips)
+                        );
+                    }
+                    DeadAction::GiveUp { chips } => {
+                        eprintln!(
+                            "[nano3s] DEAD CHIP: {} still dead after re-init and minerd restart -> automatic recovery stopped; reboot needed",
+                            describe(chips)
+                        );
+                    }
+                }
+                if action != DeadAction::None {
+                    save_dead_chip_state(dead_chip.persisted());
+                }
+                *DEAD_CHIP_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(dead_chip.status());
+                match action {
+                    DeadAction::Reinit { .. } => {
+                        reinit_chain!("dead-chip");
+                        // The re-init changed nothing the settings check
+                        // should see; its warmup started above.
+                        dead_chip_settings = (last_applied_pll_freq, last_applied_voltage_mv, chip_offset_mhz);
+                    }
+                    DeadAction::RestartMinerd { .. } => {
+                        // The startup script's loop relaunches minerd after
+                        // 3 s; the new process opens the IPC afresh and
+                        // brings the chain up from RST. If rtos_core does
+                        // not answer it, watchdog check 6 reboots.
+                        let rc = unsafe { nano3s_ipc_pause() };
+                        if rc != 0 {
+                            eprintln!("[nano3s] dead-chip: pre-restart nano3s_ipc_pause failed");
+                        }
+                        write_harness_control("pause");
+                        led.off();
+                        unsafe { nano3s_ipc_close() };
+                        eprintln!("[nano3s] dead-chip: exiting for a supervised restart");
+                        std::process::exit(75);
+                    }
+                    _ => {}
+                }
+            }
+
             // PSU override guard (ixcanaan.12): a power trip, the 97 C
             // backstop or a chip fault while the override is on turns it
             // off, clears the acknowledgment and drops back to the factory
@@ -5048,31 +5248,7 @@ fn run_worker(
                             }
                             AutoTuneCmd::ReinitChain => {
                                 eprintln!("[nano3s] auto-tune: chain re-init requested (stalled hashrate)");
-                                let rc = unsafe { nano3s_ipc_pause() };
-                                if rc != 0 {
-                                    eprintln!("[nano3s] auto-tune: pre-reinit nano3s_ipc_pause failed");
-                                }
-                                write_harness_control("pause");
-                                std::thread::sleep(Duration::from_secs(2));
-                                resume_from_idle();
-                                reapply_chain_tuning(
-                                    last_applied_pll_freq,
-                                    last_applied_voltage_mv,
-                                    &chip_offset_mhz,
-                                    "auto-tune chain re-init",
-                                );
-                                if let Some(task) = current_task.as_ref() {
-                                    let job_id = job_id_counter.fetch_add(1, Ordering::Relaxed);
-                                    match send_task_to_chain(job_id, task, true) {
-                                        Ok(Some(ctx)) => {
-                                            jobs.insert(job_id, ctx);
-                                            current_job_id = Some(job_id);
-                                        }
-                                        Ok(None) => {}
-                                        Err(e) => eprintln!("[nano3s] auto-tune: post-reinit send_task_to_chain failed: {e}"),
-                                    }
-                                }
-                                eprintln!("[nano3s] auto-tune: chain re-init complete");
+                                reinit_chain!("auto-tune");
                             }
                             AutoTuneCmd::RebootRecovery => {
                                 if std::time::Instant::now() >= next_recovery_attempt {
@@ -5312,6 +5488,7 @@ fn run_worker(
                 difficulty: current_difficulty,
                 job_id: current_job_id,
                 best_share_diff: *BEST_SHARE_DIFF.lock().unwrap_or_else(|e| e.into_inner()),
+                dead_chip: dead_chip.status(),
             };
             if let Ok(mut d) = NANO3S_DETAIL.lock() {
                 *d = Some(detail.clone());
