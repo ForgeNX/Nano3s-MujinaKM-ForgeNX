@@ -1057,8 +1057,8 @@ async fn get_board_autotune_hashrate(
     ),
     request_body = AutotuneHashrateRequest,
     responses(
-        (status = OK, description = "Autotune target updated (or disabled)"),
-        (status = BAD_REQUEST, description = "target_ths outside a plausible range"),
+        (status = OK, description = "Autotune disabled"),
+        (status = GONE, description = "retired: hashrate autotune ran on IX Tech's anchors, not Canaan's rows; only target_ths null (off) is accepted"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support autotune"),
     ),
@@ -1067,7 +1067,7 @@ async fn patch_board_autotune_hashrate(
     State(state): State<SharedState>,
     Path(name): Path<String>,
     Json(req): Json<AutotuneHashrateRequest>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Response> {
     let known = state
         .board_registry
         .lock()
@@ -1076,28 +1076,36 @@ async fn patch_board_autotune_hashrate(
         .into_iter()
         .any(|b| b.name == name);
     if !known {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(StatusCode::NOT_FOUND.into_response());
     }
-    // This board's real range is roughly 0.5-6 TH/s across LOW-HIGH;
-    // generous headroom either side to allow testing/future hardware,
-    // but reject an obviously wrong value (e.g. a watts figure typed
-    // into the wrong field).
-    if let Some(t) = req.target_ths
-        && !(0.1..=20.0).contains(&t)
-    {
-        return Err(StatusCode::BAD_REQUEST);
+    // Retired in ixcanaan.13: the search interpolated IX Tech's
+    // 210/338/420 MHz at 3392/3496/3704 mV anchors, not Canaan's rows.
+    // Turning it off is still accepted so an old client can clear it.
+    if req.target_ths.is_some() {
+        return Err(autotune_hashrate_retired());
     }
 
     #[cfg(feature = "nano3s")]
     {
-        crate::board::nano3s::write_autotune_hashrate_command(req.target_ths)
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        crate::board::nano3s::write_autotune_hashrate_command(None)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         Ok(StatusCode::OK)
     }
     #[cfg(not(feature = "nano3s"))]
     {
-        Err(StatusCode::NOT_IMPLEMENTED)
+        Err(StatusCode::NOT_IMPLEMENTED.into_response())
     }
+}
+
+fn autotune_hashrate_retired() -> Response {
+    (
+        StatusCode::GONE,
+        Json(serde_json::json!({
+            "error": "retired",
+            "detail": "hashrate autotune ran on IX Tech's mV anchors, not Canaan's rows, and is retired; use a Canaan row (Low/Mid/High) or the experimental Auto Tuner under Advanced Tuning",
+        })),
+    )
+        .into_response()
 }
 
 /// Read AutoTune state.
@@ -3118,6 +3126,11 @@ mod tests {
             validate_board_tuning(&tuning_req(None, Some(3605))),
             Ok(())
         );
+    }
+
+    #[test]
+    fn autotune_hashrate_is_retired() {
+        assert_eq!(autotune_hashrate_retired().status(), StatusCode::GONE);
     }
 
     #[cfg(feature = "nano3s")]

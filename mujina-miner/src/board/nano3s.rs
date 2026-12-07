@@ -503,6 +503,12 @@ const AUTOTUNE_HASHRATE_DOWN_CONFIRM_TICKS: u32 = 3;
 /// fan's own 100C emergency so it's never the first thing to trip.
 const AUTOTUNE_TEMP_CEILING_C: f64 = 97.0;
 
+/// RETIRED in ixcanaan.13: these are IX Tech's reverse-engineered points,
+/// not Canaan's rows (174/302/396 MHz with FIT_POUT), and an earlier build
+/// undervolted to 351 MHz / 3536 mV with 39 % fails on them. The API
+/// refuses to start the search and a saved target is ignored; the code is
+/// kept only until the search is rebuilt on the Canaan rows.
+///
 /// `(level, pll_freq_mhz, voltage_mv, temp_limit_c)` calibration anchors
 /// from `/data/factory/hashrate_cali.ini` -- LOW/MED/HIGH, the same
 /// three real validated operating points every other feature in this
@@ -1655,8 +1661,13 @@ fn load_tuning_from(path: &std::path::Path) -> PersistedTuning {
             "voltage_mv" => cfg.voltage_mv = value.parse::<u32>().ok(),
             "power_target_w" => cfg.power_target_w = value.parse::<f64>().ok(),
             "temp_target_c" => cfg.temp_target_c = value.parse::<f64>().ok(),
+            // Retired in ixcanaan.13 (IX Tech's 210/338/420 MHz at
+            // 3392/3496/3704 mV anchors, not Canaan's rows): a saved
+            // target is dropped so an old tuning.conf cannot restart it.
             "autotune_hashrate_target_ths" => {
-                cfg.autotune_hashrate_target_ths = value.parse::<f64>().ok()
+                if value.parse::<f64>().is_ok() {
+                    eprintln!("[nano3s] tuning.conf: ignoring retired autotune_hashrate_target_ths={value}");
+                }
             }
             "autotune_level" => cfg.autotune_level = value.parse::<f64>().ok(),
             "auto_tune_profile" | "owner_tune_profile" => cfg.auto_tune_profile = auto_tune::parse_choice(value).ok().flatten(),
@@ -2099,6 +2110,8 @@ pub(crate) fn write_temp_target_command(target_c: Option<f64>) -> std::io::Resul
 /// of those disables autotune, see the match arms in `run_worker()`);
 /// `None` disables it and leaves frequency/voltage wherever they last
 /// were, same convention as `write_temp_target_command(None)`.
+/// Only `None` (off) is still accepted by the API; the search itself is
+/// retired (see `AUTOTUNE_ANCHORS`).
 pub(crate) fn write_autotune_hashrate_command(target_ths: Option<f64>) -> std::io::Result<()> {
     let body = match target_ths {
         Some(t) => {
@@ -4296,6 +4309,9 @@ fn run_worker(
                         Err(_) => eprintln!("[nano3s] malformed temp_target directive: {s}"),
                     }
                 }
+            }
+            Some(s) if s.starts_with("autotune_hashrate:") && s != "autotune_hashrate:off" => {
+                eprintln!("[nano3s] autotune-hashrate is retired (IX anchors, not Canaan rows); ignoring {s}");
             }
             Some(s) if s.starts_with("autotune_hashrate:") => {
                 let v = &s["autotune_hashrate:".len()..];

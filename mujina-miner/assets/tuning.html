@@ -843,34 +843,6 @@ body.station-sample .wrap > .card:not(.kwrap),
   </div>
 
 
-  <div class="sec">Hashrate Autotune<span class="sec-sub">searches frequency/voltage for the lowest power that sustains a target TH/s</span></div>
-  <div class="card">
-    <div class="toggle-row" id="toggleRow" style="margin-bottom:16px">
-      <div style="display:flex;align-items:center;gap:10px">
-        <label for="atEnable" style="font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);cursor:pointer">Enabled</label>
-        <span class="state-badge off" id="atEnableState">OFF</span>
-      </div>
-      <label class="switch"><input type="checkbox" id="atEnable"><span class="slider"></span></label>
-    </div>
-    <div class="row">
-      <label for="atTarget">Target Hashrate (TH/s)</label>
-      <input type="number" id="atTarget" placeholder="e.g. 4.5" min="0.1" max="20" step="0.1">
-    </div>
-    <div class="actions">
-      <button class="btn pri" id="atSave">Apply Target</button>
-    </div>
-    <div class="msg" id="atMsg"></div>
-    <div style="margin-top:16px">
-      <dl class="kv">
-        <dt>Search Level</dt><dd id="atLevel">—</dd>
-        <dt>Current Freq</dt><dd id="atFreq">—</dd>
-        <dt>Current Voltage</dt><dd id="atVolt">—</dd>
-      </dl>
-      <div class="bar-outer"><div class="bar-inner" id="atBar" style="width:0%"></div></div>
-    </div>
-    <p class="hint" style="margin-top:14px">Mutually exclusive with the Live Tuning card's Power Target / Temp Target on the main dashboard — enabling this disables both, and issuing a manual tune command disables this in turn. Levels beyond 1.00 extrapolate past HIGH's own calibration point, hard-clamped to this board's absolute frequency/voltage limits.</p>
-  </div>
-
   <div class="sec">Fan Chip Thermostat<span class="sec-sub">holds chip temp near a target instead of jumping straight to 100%</span></div>
   <div class="card">
     <div class="row">
@@ -890,26 +862,6 @@ body.station-sample .wrap > .card:not(.kwrap),
 <script>
 function $(id) { return document.getElementById(id); }
 
-function syncAtEnableState() {
-  const en = !!$('atEnable').checked;
-  const badge = $('atEnableState');
-  if (badge) {
-    badge.textContent = en ? 'ON' : 'OFF';
-    badge.className = 'state-badge ' + (en ? 'on' : 'off');
-  }
-}
-
-$('atEnable').addEventListener('change', syncAtEnableState);
-
-const toggleRow = $('toggleRow');
-if (toggleRow) {
-  toggleRow.addEventListener('click', (e) => {
-    if (e.target.closest('label') || e.target.id === 'atEnable') return;
-    $('atEnable').checked = !$('atEnable').checked;
-    $('atEnable').dispatchEvent(new Event('change'));
-  });
-}
-
 async function loadConn() {
   try {
     const r = await fetch('/api/v0/boards');
@@ -923,47 +875,6 @@ async function loadConn() {
     $('connText').textContent = 'fetch failed: ' + e;
     return false;
   }
-}
-
-async function loadAutotune() {
-  try {
-    const r = await fetch('/api/v0/boards/nano3s-0/autotune-hashrate');
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    $('atEnable').checked = d.enabled;
-    syncAtEnableState();
-    if (d.target_ths != null && document.activeElement !== $('atTarget')) $('atTarget').value = d.target_ths;
-    $('atLevel').textContent = (d.level != null) ? Number(d.level).toFixed(2) : '—';
-    $('atFreq').textContent = d.level_freq_mhz + ' MHz';
-    $('atVolt').textContent = d.level_voltage_mv + ' mV';
-    const pct = Math.max(0, Math.min(100, d.level * 100));
-    $('atBar').style.width = pct + '%';
-  } catch (e) {
-    $('atMsg').textContent = 'failed to load autotune status: ' + e;
-    $('atMsg').className = 'msg err';
-  }
-}
-
-async function saveAutotune() {
-  const enabled = $('atEnable').checked;
-  const v = parseFloat($('atTarget').value);
-  const body = {};
-  if (enabled) {
-    if (!isFinite(v)) { $('atMsg').textContent = 'enter a target TH/s first'; $('atMsg').className = 'msg err'; return; }
-    body.target_ths = v;
-  } else {
-    body.target_ths = null;
-  }
-  $('atMsg').textContent = 'saving…'; $('atMsg').className = 'msg';
-  try {
-    const r = await fetch('/api/v0/boards/nano3s-0/autotune-hashrate', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('atMsg').textContent = enabled ? 'autotune enabled ✓' : 'autotune disabled ✓';
-    $('atMsg').className = 'msg ok';
-    loadAutotune();
-  } catch (e) { $('atMsg').textContent = 'failed: ' + e; $('atMsg').className = 'msg err'; }
 }
 
 async function saveFanThermostat() {
@@ -980,13 +891,10 @@ async function saveFanThermostat() {
   } catch (e) { $('fanThermMsg').textContent = 'failed: ' + e; $('fanThermMsg').className = 'msg err'; }
 }
 
-$('atSave').addEventListener('click', saveAutotune);
 $('fanThermSave').addEventListener('click', saveFanThermostat);
 
-syncAtEnableState();
 loadConn();
-loadAutotune();
-setInterval(() => { loadConn(); loadAutotune(); }, 5000);
+setInterval(loadConn, 5000);
 
 
 const TEMP_LIMIT = 90;
