@@ -12,7 +12,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", c_driver.join("btc_mask.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("ui_assets.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("ui_fonts.h").display());
-    println!("cargo:rerun-if-changed={}", c_driver.join("karpuz_anim.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("tinf.h").display());
     println!("cargo:rerun-if-changed={}", c_driver.join("tinflate.c").display());
 

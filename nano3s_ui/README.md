@@ -55,7 +55,7 @@ matching `fb_button.rs`'s write side -- that file is the only coupling
 between the two processes, no IPC. `fb_button.rs` listens to `/dev/input/event2`
 and cycles the page immediately on key-down (`value == 1`, 150ms debounce
 window with a synchronous 25ms click confirmation beep) through:
-`nano3s -> nano3s-tuner -> ip -> [parasite-logo] -> karpuz -> plasma -> mujina-logo`.
+`nano3s -> nano3s-tuner -> ip -> [parasite-logo] -> plasma -> mujina-logo`.
 
 - **`nano3s`** (live telemetry, default): a speedometer-style radial gauge
   cluster -- three concentric rings (hashrate/power/temp, temp dynamically
@@ -66,13 +66,9 @@ window with a synchronous 25ms click confirmation beep) through:
 - **`ip`**: wlan0 IP via `ifconfig wlan0` scrape and Wi-Fi RSSI signal strength.
 - **`parasite-logo`**: Parasite.space theme logo with 25 FPS animated perimeter
   ring (active only when `theme == "parasite"`).
-- **`karpuz`**: 240x240 Karpuz pickaxe animation on the round panel -- Karpuz
-  swings his pickaxe three times and gold coins pop out on the third hit.
-  60 frames at 70 ms (4.2 s loop), 128-colour RGB565 palette, raw DEFLATE
-  (636 KB) decompressed once at startup (3.46 MB). Built by
-  `tools/generate_karpuz_anim.py` from the Karpuz frames. In this build
-  it replaces the IX Tech logo page; the old page name `ixlogo` still
-  selects it.
+- Retired pages: `karpuz` (the .12 Karpuz pickaxe animation, parked on
+  branch nano3s-karpuz-anim-v2) and `ixlogo` (the IX Tech logo) both show
+  `mujina-logo`. Neither animation is compiled into this build.
 - **`plasma`**: electric Bitcoin Plasma lightning disk with hierarchical
   filament branches and corona ionization sparks.
 - **`mujina-logo`**: default boot splash screen with 25 FPS rotating perimeter

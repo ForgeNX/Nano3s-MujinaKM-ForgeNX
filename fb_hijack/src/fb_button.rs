@@ -62,10 +62,11 @@ fn toggle_page() {
         "mujina-logo" => "nano3s",
         "nano3s" => "nano3s-tuner",
         "nano3s-tuner" => "ip",
-        "ip" => if theme == "parasite" { "parasite-logo" } else { "karpuz" },
-        "parasite-logo" => "karpuz",
-        // "ixlogo" is the pre-.12 name of the same slot.
-        "karpuz" | "ixlogo" => "plasma",
+        "ip" => if theme == "parasite" { "parasite-logo" } else { "plasma" },
+        "parasite-logo" => "plasma",
+        // Retired pages (.12 Karpuz animation, older IX Tech logo) show
+        // mujina-logo, so the next press goes on as if from there.
+        "karpuz" | "ixlogo" => "nano3s",
         "plasma" => "mujina-logo",
         _ => "mujina-logo",
     };

@@ -2630,7 +2630,8 @@ fn restore_display_page() {
         .lines()
         .find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "page").map(|(_, v)| v.trim().to_string()))
         .unwrap_or_default();
-    let page = if is_valid_page(&saved) { saved.as_str() } else { "mujina-logo" };
+    let page = page_alias(&saved);
+    let page = if is_valid_page(page) { page } else { "mujina-logo" };
     match atomic_write_file(std::path::Path::new(FB_PAGE_PATH), &format!("{page}\n")) {
         Ok(()) => eprintln!("[nano3s] display: restored page {page}"),
         Err(e) => eprintln!("[nano3s] display page not restored: {e}"),
@@ -2640,8 +2641,19 @@ fn restore_display_page() {
 fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
-        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "karpuz" | "ixlogo" | "plasma" | "pizza" | "wifi-setup" | "doom"
+        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "plasma" | "pizza" | "wifi-setup" | "doom"
     )
+}
+
+/// Retired page names map to the default screen: `karpuz` (the .12
+/// animation, parked off this build) and `ixlogo` (the IX Tech logo it
+/// replaced). A saved choice or an old dashboard asking for either gets
+/// mujina-logo instead of an error or a blank panel.
+fn page_alias(p: &str) -> &str {
+    match p.trim() {
+        "karpuz" | "ixlogo" => "mujina-logo",
+        other => other,
+    }
 }
 
 pub(crate) fn write_display_command(
@@ -2671,7 +2683,7 @@ pub(crate) fn write_display_command(
         }
     }
     if let Some(p_str) = page {
-        let p = p_str.trim();
+        let p = page_alias(&p_str);
         if !is_valid_page(p) {
             return Err(DisplayError::BadRequest(format!("unknown display page '{p}'")));
         }
@@ -5416,6 +5428,20 @@ fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retired_display_pages_fall_back_to_mujina_logo() {
+        use super::{is_valid_page, page_alias};
+        for p in ["karpuz", "ixlogo", " karpuz\n"] {
+            assert_eq!(page_alias(p), "mujina-logo", "{p:?}");
+            assert!(is_valid_page(page_alias(p)));
+            assert!(!is_valid_page(p), "{p:?} is no longer a page of its own");
+        }
+        for p in ["mujina-logo", "nano3s", "plasma", "ip"] {
+            assert_eq!(page_alias(p), p);
+            assert!(is_valid_page(p));
+        }
+    }
+
     use super::*;
 
     #[test]
