@@ -221,7 +221,7 @@ pub struct FanCurveResponse {
 /// Every field is optional; only the ones present change.
 /// - `psu_type`: `factory_usb_c`, `aftermarket_usb_c` or `direct_dc`.
 /// - `declared_w`: the supply's continuous rating (Aftermarket USB-C
-///   40-140 W, Direct DC 40-160 W). Cap = 0.93 x W, trip = 0.98 x W.
+///   40-240 W, Direct DC 40-240 W; effective cap and trip are clamped by the hardware). Cap = 0.93 x W, trip = 0.98 x W.
 /// - `override`: the PSU override switch. Turning it on needs the typed
 ///   acknowledgment `ack: "I ACCEPT"` (now or stored earlier in psu.conf),
 ///   else `403 {"error":"ack_required"}`.
@@ -318,6 +318,10 @@ pub struct PsuStatusResponse {
     pub limits: PsuLimitsView,
     #[serde(default, rename = "override")]
     pub override_state: PsuOverrideView,
+    /// Set when the declared rating is above what the board will use: says
+    /// what the effective cap and trip are and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_note: Option<String>,
 }
 
 /// Request body for `PATCH /api/v0/boards/{name}/autotune-hashrate`.

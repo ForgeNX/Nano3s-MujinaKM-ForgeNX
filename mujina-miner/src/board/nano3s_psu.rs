@@ -6,10 +6,10 @@
 //!   continuous cap, 137 W trip. Smaller PD contracts (read from the INA226
 //!   bus voltage) keep the existing 80 % rule.
 //! - **Aftermarket USB-C**: the user declares the supply's continuous watts
-//!   (40-140; USB-C PD tops out at 28 V x 5 A). Cap `floor(0.93 W)`, trip
+//!   (40-240). Cap `floor(0.93 W)`, trip
 //!   `floor(0.98 W)` (the 130/140 and 137/140 factory ratios).
 //! - **Direct DC**: a non-USB-C supply wired to the input, declared watts
-//!   40-160. Same 0.93 / 0.98 rule. No PD contract exists, so the readout is
+//!   40-240. Same 0.93 / 0.98 rule. No PD contract exists, so the readout is
 //!   the measured INA226 V / A / W.
 //!
 //! The **PSU override** is an expert switch behind a typed `I ACCEPT`
@@ -57,8 +57,15 @@ pub const FACTORY_W: f64 = 140.0;
 pub const BACKSTOP_TEMP_C: f64 = 97.0;
 /// Declared-watt ranges.
 pub const DECLARED_MIN_W: f64 = 40.0;
-pub const USB_C_DECLARED_MAX_W: f64 = 140.0;
-pub const DIRECT_DC_DECLARED_MAX_W: f64 = HARD_POWER_W;
+/// Highest rating a user can declare, both Aftermarket USB-C and Direct DC
+/// (USB PD 3.1 EPR tops out at 240 W). Declaring more than the board can
+/// use is allowed; the effective cap and trip are clamped (see
+/// [`PsuProfile::limits`]) and the UI says what limits them.
+pub const DECLARED_MAX_W: f64 = 240.0;
+pub const USB_C_DECLARED_MAX_W: f64 = DECLARED_MAX_W;
+pub const DIRECT_DC_DECLARED_MAX_W: f64 = DECLARED_MAX_W;
+/// Margin under a PD contract classified from the bus voltage (140 W -> 137 W).
+pub const PD_CONTRACT_MARGIN_W: f64 = 3.0;
 /// Override watt cap range.
 pub const OVERRIDE_CAP_MIN_W: f64 = 20.0;
 /// Continuous / trip fractions of a declared rating (130/140, 137/140).
@@ -208,6 +215,15 @@ fn floor_w(w: f64) -> f64 {
     w.floor()
 }
 
+/// Highest power a USB-C input may be held to: the 137 W USB-C trip, lowered
+/// further when the PD contract classified from the bus voltage is smaller
+/// (contract - 3 W, the factory rule). An unreadable contract counts as the
+/// 140 W factory contract.
+pub fn usb_c_power_limit_w(pd_contract_w: f64) -> f64 {
+    let pd = if pd_contract_w.is_finite() && pd_contract_w > 0.0 { pd_contract_w } else { FACTORY_W };
+    USB_C_TRIP_W.min(pd - PD_CONTRACT_MARGIN_W)
+}
+
 impl PsuProfile {
     /// Whether the stored acknowledgment is current.
     pub fn acked(&self) -> bool {
@@ -241,9 +257,14 @@ impl PsuProfile {
             }
             PsuType::AftermarketUsbC | PsuType::DirectDc => {
                 let w = self.effective_declared_w();
-                let trip = floor_w(w * TRIP_FRACTION);
-                let trip = if self.psu_type.is_usb_c() { trip.min(USB_C_TRIP_W) } else { trip };
-                (floor_w(w * CAP_FRACTION).min(trip), trip)
+                let mut trip = floor_w(w * TRIP_FRACTION);
+                let mut cap = floor_w(w * CAP_FRACTION);
+                if self.psu_type.is_usb_c() {
+                    let usb = usb_c_power_limit_w(pd_contract_w);
+                    trip = trip.min(usb);
+                    cap = cap.min(usb);
+                }
+                (cap.min(trip), trip)
             }
         }
     }
@@ -278,6 +299,47 @@ impl PsuProfile {
             hard_base_mhz: OVERRIDE_BASE_MAX_MHZ,
             backstop_temp_c: BACKSTOP_TEMP_C,
         }
+    }
+
+    /// Plain-language note for the UI when the declared rating is above what
+    /// the board will actually use. `None` when the declared rating is fully
+    /// usable (or the type is the factory adapter).
+    pub fn limit_note(&self, pd_contract_w: f64) -> Option<String> {
+        if self.psu_type.declared_range().is_none() {
+            return None;
+        }
+        let declared = self.effective_declared_w();
+        let want_cap = floor_w(declared * CAP_FRACTION);
+        let want_trip = floor_w(declared * TRIP_FRACTION);
+        let l = self.limits(pd_contract_w);
+        if l.cap_w >= want_cap && l.trip_w >= want_trip {
+            return None;
+        }
+        let mut why: Vec<String> = Vec::new();
+        if self.psu_type.is_usb_c() {
+            let usb = usb_c_power_limit_w(pd_contract_w);
+            if want_trip > usb || want_cap > usb {
+                let pd = if pd_contract_w.is_finite() && pd_contract_w > 0.0 { pd_contract_w } else { FACTORY_W };
+                why.push(format!(
+                    "USB-C is limited to {usb:.0} W by the {pd:.0} W PD contract read from the bus voltage"
+                ));
+            }
+        }
+        if want_trip > HARD_POWER_W || want_cap > HARD_POWER_W {
+            why.push(format!(
+                "the {HARD_POWER_W:.0} W hard ceiling (the INA226 power monitor reads about 165 W full scale at 27.5 V)"
+            ));
+        }
+        if self.override_active() {
+            why.push("the PSU override sets its own cap".to_string());
+        }
+        Some(format!(
+            "Declared {declared:.0} W would allow a {want_cap:.0} W cap and {want_trip:.0} W trip. Effective cap {:.0} W, trip {:.0} W: {}. The {:.0} C thermal backstop still applies.",
+            l.cap_w,
+            l.trip_w,
+            if why.is_empty() { "limited by the board".to_string() } else { why.join("; ") },
+            BACKSTOP_TEMP_C
+        ))
     }
 
     /// Turns the override off after a fault and drops the acknowledgment so
@@ -704,13 +766,66 @@ mod tests {
         assert_eq!((l.cap_w, l.trip_w), (130.0, 137.0));
         let l = prof(PsuType::AftermarketUsbC, Some(100.0)).limits(140.0);
         assert_eq!((l.cap_w, l.trip_w), (93.0, 98.0));
-        // USB-C cannot declare past 140.
+        // Declared up to 240 is accepted; USB-C is held to the PD contract
+        // (137 W on the 140 W / 28 V contract), Direct DC to the 160 W ceiling.
         let l = prof(PsuType::AftermarketUsbC, Some(200.0)).limits(140.0);
-        assert_eq!((l.cap_w, l.trip_w), (130.0, 137.0));
+        assert_eq!((l.cap_w, l.trip_w), (137.0, 137.0));
         let l = prof(PsuType::DirectDc, Some(160.0)).limits(f64::NAN);
         assert_eq!((l.cap_w, l.trip_w), (148.0, 156.0));
         let l = prof(PsuType::DirectDc, Some(250.0)).limits(f64::NAN);
-        assert_eq!(l.trip_w, 156.0);
+        assert_eq!((l.cap_w, l.trip_w), (160.0, 160.0));
+    }
+
+    #[test]
+    fn declared_range_goes_to_240_on_both_types() {
+        assert_eq!(PsuType::AftermarketUsbC.declared_range(), Some((40.0, 240.0)));
+        assert_eq!(PsuType::DirectDc.declared_range(), Some((40.0, 240.0)));
+        let base = PsuProfile::default();
+        for t in [PsuType::AftermarketUsbC, PsuType::DirectDc] {
+            let c = PsuChange { psu_type: Some(t), declared_w: Some(240.0), ..Default::default() };
+            assert_eq!(apply_change(&base, &c, 1).unwrap().declared_w, Some(240.0));
+            let c = PsuChange { psu_type: Some(t), declared_w: Some(240.5), ..Default::default() };
+            assert_eq!(apply_change(&base, &c, 1), Err(ChangeError::BadRequest));
+        }
+    }
+
+    #[test]
+    fn big_supplies_get_the_hardware_limited_cap_and_trip() {
+        // 200 W and 240 W on USB-C with the 140 W (28 V) contract: 137 / 137.
+        for d in [200.0, 240.0] {
+            let l = prof(PsuType::AftermarketUsbC, Some(d)).limits(140.0);
+            assert_eq!((l.cap_w, l.trip_w), (137.0, 137.0), "usb-c {d}");
+        }
+        // Same on USB-C with a 20 V / 100 W contract: 97 / 97.
+        let l = prof(PsuType::AftermarketUsbC, Some(200.0)).limits(100.0);
+        assert_eq!((l.cap_w, l.trip_w), (97.0, 97.0));
+        // 200 W and 240 W on Direct DC: the 160 W hard ceiling.
+        for d in [200.0, 240.0] {
+            let l = prof(PsuType::DirectDc, Some(d)).limits(f64::NAN);
+            assert_eq!((l.cap_w, l.trip_w), (160.0, 160.0), "dc {d}");
+        }
+        // Direct DC 170 W: floor(0.93*170)=158, floor(0.98*170)=166 -> 160.
+        let l = prof(PsuType::DirectDc, Some(170.0)).limits(f64::NAN);
+        assert_eq!((l.cap_w, l.trip_w), (158.0, 160.0));
+        // Unreadable PD contract on USB-C counts as the 140 W contract.
+        let l = prof(PsuType::AftermarketUsbC, Some(240.0)).limits(f64::NAN);
+        assert_eq!((l.cap_w, l.trip_w), (137.0, 137.0));
+    }
+
+    #[test]
+    fn limit_note_explains_effective_limits() {
+        let n = prof(PsuType::AftermarketUsbC, Some(200.0)).limit_note(140.0).unwrap();
+        assert!(n.contains("Declared 200 W would allow a 186 W cap and 196 W trip"), "{n}");
+        assert!(n.contains("Effective cap 137 W, trip 137 W"), "{n}");
+        assert!(n.contains("USB-C is limited to 137 W"), "{n}");
+        assert!(n.contains("97 C thermal backstop"), "{n}");
+        let n = prof(PsuType::DirectDc, Some(240.0)).limit_note(f64::NAN).unwrap();
+        assert!(n.contains("Effective cap 160 W, trip 160 W"), "{n}");
+        assert!(n.contains("160 W hard ceiling"), "{n}");
+        // Fully usable declarations get no note.
+        assert_eq!(prof(PsuType::DirectDc, Some(150.0)).limit_note(f64::NAN), None);
+        assert_eq!(prof(PsuType::AftermarketUsbC, Some(140.0)).limit_note(140.0), None);
+        assert_eq!(PsuProfile::default().limit_note(140.0), None);
     }
 
     #[test]
@@ -967,7 +1082,9 @@ mod tests {
         let p = apply_change(&base, &dc, 1).unwrap();
         assert_eq!((p.psu_type, p.declared_w), (PsuType::DirectDc, Some(150.0)));
         let usb = PsuChange { psu_type: Some(PsuType::AftermarketUsbC), declared_w: Some(150.0), ..Default::default() };
-        assert_eq!(apply_change(&base, &usb, 1), Err(ChangeError::BadRequest));
+        assert_eq!(apply_change(&base, &usb, 1).unwrap().declared_w, Some(150.0));
+        let usb_hi = PsuChange { psu_type: Some(PsuType::AftermarketUsbC), declared_w: Some(241.0), ..Default::default() };
+        assert_eq!(apply_change(&base, &usb_hi, 1), Err(ChangeError::BadRequest));
         let factory_w = PsuChange { declared_w: Some(100.0), ..Default::default() };
         assert_eq!(apply_change(&base, &factory_w, 1), Err(ChangeError::BadRequest));
         let cap = PsuChange { override_cap_w: Some(150.0), ..Default::default() };

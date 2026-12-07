@@ -1003,6 +1003,7 @@ fn psu_status_response(
     l: &psu::PsuLimits,
 ) -> PsuStatusResponse {
     let declared = p.effective_declared_w();
+    let pd_for_note = if p.psu_type.is_usb_c() { detected_ceiling_w.unwrap_or(f64::INFINITY) } else { f64::NAN };
     PsuStatusResponse {
         bus_v,
         current_a,
@@ -1034,6 +1035,7 @@ fn psu_status_response(
             last_revert: p.last_revert.map(|(r, _)| r.as_str().to_string()),
             last_revert_at: p.last_revert.map(|(_, t)| t),
         },
+        limit_note: p.limit_note(pd_for_note),
     }
 }
 
@@ -3245,8 +3247,11 @@ mod tests {
         let legacy = PsuOverrideRequest { override_max_w: Some(120.0), ..Default::default() };
         let c = psu_change_from_request(&legacy).unwrap();
         assert_eq!((c.psu_type, c.declared_w), (Some(psu::PsuType::AftermarketUsbC), Some(120.0)));
-        // Old 200 W overrides are refused now: USB-C stops at 140 W.
+        // Legacy override_max_w declares an Aftermarket USB-C rating, up to 240 W.
         let legacy = PsuOverrideRequest { override_max_w: Some(200.0), ..Default::default() };
+        let c = psu_change_from_request(&legacy).unwrap();
+        assert_eq!((c.psu_type, c.declared_w), (Some(psu::PsuType::AftermarketUsbC), Some(200.0)));
+        let legacy = PsuOverrideRequest { override_max_w: Some(241.0), ..Default::default() };
         assert_eq!(psu_change_from_request(&legacy).err(), Some(StatusCode::BAD_REQUEST));
         // {} clears to the factory adapter.
         let c = psu_change_from_request(&PsuOverrideRequest::default()).unwrap();

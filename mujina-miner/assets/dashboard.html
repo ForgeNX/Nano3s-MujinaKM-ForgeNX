@@ -1174,11 +1174,12 @@
       </select>
     </div>
     <div class="row" id="psuCustomRow" style="display:none;margin-top:10px">
-      <label for="psuCustomInput">Declared supply rating <small style="color:var(--dim)" id="psuCustomRange">W from the label (40–140)</small></label>
-      <input type="number" id="psuCustomInput" name="psu_power_w" min="40" max="140" step="1" value="120" autocomplete="off" style="width:90px">
+      <label for="psuCustomInput">Declared supply rating <small style="color:var(--dim)" id="psuCustomRange">W from the label (40–240)</small></label>
+      <input type="number" id="psuCustomInput" name="psu_power_w" min="40" max="240" step="1" value="120" autocomplete="off" style="width:90px">
     </div>
+    <div id="psuLimitNote" style="display:none;margin-top:8px;font-size:12px;line-height:1.4;color:var(--amber,#ffaa00)"></div>
     <div id="psuOverclockWarning" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(255,170,0,0.12);border:1px solid rgba(255,170,0,0.3);color:var(--amber,#ffaa00);font-size:12px;line-height:1.4">
-      Cap 0.93× and trip 0.98× of the declared rating (USB-C never above 140 W). The 97&nbsp;°C backstop and 160&nbsp;W hard ceiling always apply. The <strong>PSU override</strong> (use at your own risk) is under <a href="/tuning#psuHeading" style="color:inherit">Advanced tuning → Power input</a>.
+      Cap 0.93× and trip 0.98× of the declared rating. You can declare up to 240 W; the effective cap and trip are held to what the board can use (160 W hard ceiling, and on USB-C the PD contract read from the bus, 137 W on the 28 V contract). The 97&nbsp;°C backstop always applies. The <strong>PSU override</strong> (use at your own risk) is under <a href="/tuning#psuHeading" style="color:inherit">Advanced tuning → Power input</a>.
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
       <button class="btn pri wbtn" id="psuApplyBtn" type="button">Save power input</button>
@@ -2760,6 +2761,8 @@ async function loadPsuConfig() {
     parts.push((L.trip_w != null ? 'Cap / trip: <strong>' + capW.toFixed(0) + ' / ' + L.trip_w.toFixed(0) : 'Cap: <strong>' + (capW != null ? capW.toFixed(0) : '—')) + ' W</strong>');
     if (o.active) parts.push('<strong style="color:var(--amber,#ffaa00)">PSU override ON</strong>');
     $('psuCurStatus').innerHTML = parts.join(' · ');
+    const note = $('psuLimitNote');
+    if (note) { note.textContent = d.limit_note || ''; show('psuLimitNote', !!d.limit_note); }
     $('psuModeSelect').value = type;
     syncPsuMode();
     if (type !== 'factory_usb_c' && document.activeElement !== $('psuCustomInput')) $('psuCustomInput').value = d.declared_w;
@@ -2779,7 +2782,7 @@ function syncPsuMode() {
   const declared = mode !== 'factory_usb_c';
   show('psuCustomRow', declared);
   show('psuOverclockWarning', declared);
-  const hi = mode === 'direct_dc' ? 160 : 140;
+  const hi = 240;
   $('psuCustomInput').max = String(hi);
   $('psuCustomRange').textContent = 'W from the label (40–' + hi + ')';
 }
@@ -2808,7 +2811,7 @@ async function applyPsuProfile() {
   }
   const body = { psu_type: mode };
   if (mode !== 'factory_usb_c') {
-    const hi = mode === 'direct_dc' ? 160 : 140;
+    const hi = 240;
     const val = parseFloat($('psuCustomInput').value);
     if (isNaN(val) || val < 40 || val > hi) {
       setMsg('psuMsg', 'Declared rating must be between 40 and ' + hi + ' W');

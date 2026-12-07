@@ -1396,7 +1396,9 @@ pub(crate) fn read_power_input() -> PowerInputStatus {
     } else {
         None
     };
-    let pd = if profile.psu_type == psu::PsuType::FactoryUsbC {
+    // Factory and Aftermarket USB-C are both held to the PD contract read
+    // from the bus voltage; Direct DC has no contract.
+    let pd = if profile.psu_type.is_usb_c() {
         detected_ceiling_w.unwrap_or(f64::INFINITY)
     } else {
         f64::NAN
@@ -1413,9 +1415,9 @@ pub(crate) fn read_power_input() -> PowerInputStatus {
     }
 }
 
-/// Contract the API checks manual setpoints against (factory type only).
+/// Contract the API checks manual setpoints against (USB-C types).
 pub(crate) fn pd_contract_for_gate() -> f64 {
-    if psu::current().psu_type != psu::PsuType::FactoryUsbC {
+    if !psu::current().psu_type.is_usb_c() {
         return f64::NAN;
     }
     let (bus_v, _, _) = read_power_estimate();
@@ -4683,7 +4685,7 @@ fn run_worker(
             // trip, never loosens it.
             let psu_profile = psu::current();
             let pd_contract_w = pd_ceiling_w_for_voltage(last_bus_v);
-            let psu_limits = psu_profile.limits(if psu_profile.psu_type == psu::PsuType::FactoryUsbC {
+            let psu_limits = psu_profile.limits(if psu_profile.psu_type.is_usb_c() {
                 pd_contract_w
             } else {
                 f64::NAN

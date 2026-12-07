@@ -689,12 +689,13 @@ body.station-sample .wrap > .card:not(.kwrap),
   <div class="card kwrap" id="psuCard">
     <div class="psu-types" id="psuTypes" role="radiogroup" aria-label="PSU type">
       <button type="button" class="btn psu-type" data-type="factory_usb_c" role="radio" aria-checked="true">Factory USB-C<span>140 W · Canaan adapter</span></button>
-      <button type="button" class="btn psu-type" data-type="aftermarket_usb_c" role="radio" aria-checked="false">Aftermarket USB-C<span>declared W · up to 140</span></button>
-      <button type="button" class="btn psu-type" data-type="direct_dc" role="radio" aria-checked="false">Direct DC<span>non-USB-C · declared W · up to 160</span></button>
+      <button type="button" class="btn psu-type" data-type="aftermarket_usb_c" role="radio" aria-checked="false">Aftermarket USB-C<span>declared W · up to 240</span></button>
+      <button type="button" class="btn psu-type" data-type="direct_dc" role="radio" aria-checked="false">Direct DC<span>non-USB-C · declared W · up to 240</span></button>
     </div>
     <div class="row psu-declared" id="psuDeclaredRow" hidden>
-      <label for="psuDeclaredW">Declared supply rating <small id="psuDeclaredRange">40–140 W, from the PSU label</small></label>
-      <input type="number" id="psuDeclaredW" min="40" max="140" step="1" placeholder="e.g. 120">
+      <label for="psuDeclaredW">Declared supply rating <small id="psuDeclaredRange">40–240 W, from the PSU label</small></label>
+      <input type="number" id="psuDeclaredW" min="40" max="240" step="1" placeholder="e.g. 120">
+      <div id="psuLimitNote" class="msg" hidden style="margin-top:6px"></div>
     </div>
     <p class="hint" id="psuTypeHint">Canaan’s 28 V / 5 A adapter. Cap 130 W, trip 137 W (or the PD contract, if lower).</p>
     <div class="g-acts">
@@ -1413,8 +1414,8 @@ bindGlobal();
 const PSU_URL = '/api/v0/boards/nano3s-0/psu';
 const PSU_TYPE_HINT = {
   factory_usb_c: 'Canaan’s 28 V / 5 A adapter. Cap 130 W, trip 137 W (or the PD contract, if lower).',
-  aftermarket_usb_c: 'A USB-C PD brick you bought. Enter the wattage on its label; cap 0.93× and trip 0.98× of that, never above 140 W (USB-C PD tops out at 28 V / 5 A).',
-  direct_dc: 'A bench or ATX-style supply wired straight to the board, no USB-C. Enter its rated watts (40–160); cap 0.93×, trip 0.98×. There is no PD contract: the readout is the INA226 meter.',
+  aftermarket_usb_c: 'A USB-C PD brick you bought. Enter the wattage on its label (up to 240 W); cap 0.93× and trip 0.98× of that, held to the PD contract read from the bus (137 W on the 28 V contract this board uses).',
+  direct_dc: 'A bench or ATX-style supply wired straight to the board, no USB-C. Enter its rated watts (40–240); cap 0.93×, trip 0.98×, held to the 160 W hard ceiling. There is no PD contract: the readout is the INA226 meter.',
 };
 let PSU_PICK = null;      // type the user clicked, not yet saved
 let PSU_EDITING = false;  // keep the poll from overwriting the declared-W field
@@ -1432,7 +1433,7 @@ function renderPsu(d) {
   const usb = type !== 'direct_dc';
   $('psuTypeHint').textContent = PSU_TYPE_HINT[type];
   $('psuDeclaredRow').hidden = type === 'factory_usb_c';
-  const hi = type === 'direct_dc' ? 160 : 140;
+  const hi = 240;
   $('psuDeclaredW').max = String(hi);
   $('psuDeclaredRange').textContent = '40–' + hi + ' W, from the PSU label';
   if (!PSU_EDITING && type === d.psu_type && type !== 'factory_usb_c') $('psuDeclaredW').value = d.declared_w;
@@ -1453,6 +1454,8 @@ function renderPsu(d) {
   const L = d.limits || {};
   $('psuCap').textContent = fmt(L.cap_w, 0, ' W');
   $('psuTrip').textContent = fmt(L.trip_w, 0, ' W') + (usb ? '' : ' (hard ' + fmt(L.hard_power_w, 0, ' W') + ')');
+  const ln = $('psuLimitNote');
+  if (ln) { ln.textContent = d.limit_note || ''; ln.hidden = !d.limit_note; }
   $('psuRailMax').textContent = (L.rail_max_mv || '—') + ' mV';
   $('psuBaseMax').textContent = (L.base_max_mhz > F_MAX ? F_MAX : (L.base_max_mhz || '—')) + ' MHz';
   // Override
@@ -1505,7 +1508,7 @@ async function savePsuType() {
   const body = { psu_type: type };
   if (type !== 'factory_usb_c') {
     const w = parseFloat($('psuDeclaredW').value);
-    const hi = type === 'direct_dc' ? 160 : 140;
+    const hi = 240;
     if (!isFinite(w) || w < 40 || w > hi) { $('psuMsg').textContent = 'declared rating must be 40–' + hi + ' W'; $('psuMsg').className = 'msg err'; return; }
     body.declared_w = w;
   }
