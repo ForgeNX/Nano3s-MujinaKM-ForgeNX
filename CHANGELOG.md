@@ -1,5 +1,47 @@
 # Changelog
 
+## v5.2.0-ixcanaan.13 (Unreleased, Avalon Nano 3S)
+- **Pool latency**: every pool, V1 and SV2, now reports connect time
+  (TCP), handshake time (V1 subscribe, SV2 Noise handshake) and share
+  submit latency (submit to accept or reject) as last, average and p95
+  over the last 64 shares, plus a count of shares with no reply after
+  30 s. `GET /api/v0/pools` and the dashboard JSON carry it as
+  `latency_ms {connect, handshake, share_last, share_avg, share_p95,
+  share_samples, share_no_reply}`. Each pool card and the Pools page show
+  it: green under 100 ms, amber 100-300 ms, red above 300 ms or no
+  reply. No extra pings are sent; neither protocol needs one.
+- **Dead-chip recovery**: a chip with no telemetry (below 0 C or 0 mV),
+  0 GH/s at 100 % fail while the others hash, or missing from the chain
+  for 4 status ticks after a 180 s warmup gets a chain re-init (the
+  chip 10 drop on .11 only came back after a reboot). At most 3 re-inits
+  in 30 min; after 2 failed re-inits in a row minerd restarts itself
+  (at most once an hour); if the chip is still dead the watch stops and
+  says a reboot is needed. `GET /api/v0/boards/{name}/chip-health` and
+  `/nano3s-detail` report the state and the re-init, restart and
+  recovery counters; `POST .../chip-health/reset` re-arms it. The
+  dashboard banner and the Info page show it and mark dead chips.
+- **High floor everywhere**: any chip at 384 MHz or more needs a rail of
+  at least 3964 mV in manual tuning (`400 {"error":"high_floor"}`), in
+  per-chip targets and offsets, in the tuner's V/F window and seeds, and
+  in the per-chip tuner. A High row seed starts its walk at 3964 mV.
+- **Hashrate autotune retired**: `PATCH /autotune-hashrate` ran on IX
+  Tech's 210/338/420 MHz at 3392/3496/3704 mV anchors, not Canaan's rows.
+  It now returns `410 {"error":"retired"}` (off is still accepted), a
+  saved target is ignored, and its card is gone from /tuning.
+- **Auto tuner is experimental**: it moved below Live Tuning into a
+  collapsed Advanced Tuning section tagged Experimental, needs an "I
+  understand" tick to turn on, and stays off by default.
+- **Pools (from IX multipool follow-ups)**: a `stratum+ssl://` or other TLS
+  pool URL is refused with a clear error instead of being dialled in
+  plaintext (TLS is not supported yet), saved TLS entries are skipped,
+  pool sessions are named from a counter, failover starts as soon as the
+  active pool drops, and only a pool with a job gets a slot.
+- **Display**: the Karpuz page is dropped for now (it stays on the
+  nano3s-karpuz-anim-v2 branch). `karpuz` and `ixlogo` fall back to the
+  mujina logo; the IX Tech logo stays gone.
+- **No emojis** in the dashboard: warning signs, check marks, close
+  crosses and the LED page's emoji labels are plain text now.
+
 ## v5.2.0-ixcanaan.12 (Unreleased, Avalon Nano 3S)
 - **Power input** replaces the USB-C PD Input card, at the top of /tuning
   and as a compact card in the dashboard. It starts with a PSU type:
