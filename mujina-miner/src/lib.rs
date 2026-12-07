@@ -14,6 +14,7 @@ pub mod peripheral;
 pub mod pool_alloc;
 pub mod pool_config;
 pub mod pool_director;
+pub mod pool_latency;
 pub mod scheduler;
 pub mod stratum_v1;
 pub mod stratum_v2;

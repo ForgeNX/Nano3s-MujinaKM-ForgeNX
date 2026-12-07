@@ -154,6 +154,17 @@
   .live div { background: var(--panel2); border: 1px solid var(--line); padding: 8px; }
   .live span { display: block; color: var(--dim); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
   .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  /* Latency: green under 100 ms, amber 100-300 ms, red over 300 ms or no reply. */
+  .lat { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 8px; }
+  .lat div { background: var(--panel2); border: 1px solid var(--line); padding: 8px; }
+  .lat span { display: block; color: var(--dim); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+  .lat b { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+  .lat b::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; }
+  .lat .g { color: var(--green); }
+  .lat .a { color: var(--amber); }
+  .lat .r { color: var(--mag); }
+  .lat .n { color: var(--dim); }
+  .lat .n::before { display: none; }
   .dot.off { background: var(--red); box-shadow: 0 0 8px var(--red); }
 
   @media (max-width: 600px) {
@@ -349,7 +360,32 @@ function gh(h) {
 
 function blank() {
   return { url: '', user: '', password: '', weight: 0, password_set: false,
-    connected: false, difficulty: null, accepted: 0, rejected: 0, hashrate_10m: 0, hashrate_1h: 0, reject_reasons: [] };
+    connected: false, difficulty: null, accepted: 0, rejected: 0, hashrate_10m: 0, hashrate_1h: 0, reject_reasons: [],
+    latency_ms: {} };
+}
+
+function latClass(ms, down) {
+  if (down) return 'r';
+  if (ms == null) return 'n';
+  if (ms < 100) return 'g';
+  if (ms <= 300) return 'a';
+  return 'r';
+}
+function latCell(label, ms, down, note) {
+  const txt = down ? 'no reply' : (ms == null ? '--' : ms + ' ms');
+  return '<div><span>' + label + '</span><b class="' + latClass(ms, down) + '">' + txt + '</b>' + (note || '') + '</div>';
+}
+// Latency row: connect and handshake round trips, then share answer times.
+function latencyHtml(p) {
+  const l = p.latency_ms || {};
+  const down = !p.connected;
+  const n = Number(l.share_samples) || 0;
+  const noReply = l.share_no_reply ? ' <small>' + l.share_no_reply + ' no reply</small>' : '';
+  return latCell('Connect', l.connect, down) +
+    latCell('Handshake', l.handshake, down) +
+    latCell('Share last', l.share_last, down) +
+    latCell('Share avg', l.share_avg, down) +
+    latCell('Share p95' + (n ? ' (' + n + ')' : ''), l.share_p95, down, noReply);
 }
 
 function sumWeights() {
@@ -406,6 +442,7 @@ function render() {
         '<div><span>10 min</span>' + gh(p.hashrate_10m) + '</div>' +
         '<div><span>1 hour</span>' + gh(p.hashrate_1h) + '</div>' +
       '</div>' +
+      '<div class="lat" title="Green under 100 ms, amber 100-300 ms, red over 300 ms or no reply">' + latencyHtml(p) + '</div>' +
       '<div class="note reasons">' + reasonText(p.reject_reasons) + '</div>' +
       '<div class="actions"><button class="btn danger" type="button" data-rm="1">Remove</button></div>';
     card.querySelector('[data-k="url"]').addEventListener('input', e => { editing = true; pools[i].url = e.target.value; });
@@ -449,6 +486,7 @@ function mergeLive(fresh) {
     pools[i].hashrate_10m = f.hashrate_10m;
     pools[i].hashrate_1h = f.hashrate_1h;
     pools[i].reject_reasons = f.reject_reasons || [];
+    pools[i].latency_ms = f.latency_ms || {};
     pools[i].password_set = f.password_set;
   });
   if (!editing) render();
@@ -468,6 +506,8 @@ function mergeLive(fresh) {
       const reasons = card.querySelector('.reasons');
       if (reasons) reasons.textContent = reasonText(p.reject_reasons);
       }
+      const lat = card.querySelector('.lat');
+      if (lat) lat.innerHTML = latencyHtml(p);
     });
   }
 }

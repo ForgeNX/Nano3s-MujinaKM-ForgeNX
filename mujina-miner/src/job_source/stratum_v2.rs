@@ -616,10 +616,26 @@ impl StratumV2Source {
                 info!(channel_id, reason, "Channel closed by pool; reconnecting");
             }
 
+            ClientEvent::Connected {
+                connect_ms,
+                handshake_ms,
+            } => {
+                let _ = self.event_tx.try_send(SourceEvent::Connected {
+                    connect_ms: Some(connect_ms),
+                    handshake_ms: Some(handshake_ms),
+                });
+            }
+
+            ClientEvent::SharesNoReply { count } => {
+                warn!(count, "Pool did not answer shares in time");
+                let _ = self.event_tx.try_send(SourceEvent::ShareNoReply(count));
+            }
+
             ClientEvent::SubmitSharesSuccess {
                 channel_id,
                 last_sequence_number,
                 new_submits_accepted_count,
+                latencies_ms,
             } => {
                 if let Some(session) = &mut self.session {
                     if !session.accepts_channel_id(channel_id) {
@@ -639,11 +655,12 @@ impl StratumV2Source {
                     );
                     // A success may acknowledge a batch. Report each share so
                     // per-pool and Info-page totals match Stratum V1's.
-                    for _ in 0..new_submits_accepted_count.min(MAX_ACKS_PER_SUCCESS) {
+                    for i in 0..new_submits_accepted_count.min(MAX_ACKS_PER_SUCCESS) {
                         super::stratum_v1::record_share_result(true);
                         let _ = self.event_tx.try_send(SourceEvent::ShareResult {
                             accepted: true,
                             reason: None,
+                            latency_ms: latencies_ms.get(i as usize).copied(),
                         });
                     }
                 }
@@ -653,6 +670,7 @@ impl StratumV2Source {
                 channel_id,
                 sequence_number,
                 reason,
+                latency_ms,
             } => {
                 if let Some(session) = &mut self.session {
                     if !session.accepts_channel_id(channel_id) {
@@ -674,6 +692,7 @@ impl StratumV2Source {
                     let _ = self.event_tx.try_send(SourceEvent::ShareResult {
                         accepted: false,
                         reason: Some(reason.to_string()),
+                        latency_ms,
                     });
                 }
             }

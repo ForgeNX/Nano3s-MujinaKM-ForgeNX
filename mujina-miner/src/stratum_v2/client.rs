@@ -232,6 +232,9 @@ pub enum ClientEvent {
         last_sequence_number: u32,
         /// Count of submits accepted in this batch.
         new_submits_accepted_count: u32,
+        /// Submit-to-answer time of each share this ack covers, oldest
+        /// first, milliseconds. Empty when the client did not track them.
+        latencies_ms: Vec<u32>,
     },
     /// Pool rejected a previously submitted share.
     SubmitSharesError {
@@ -241,6 +244,20 @@ pub enum ClientEvent {
         sequence_number: u32,
         /// Error code the pool gave.
         reason: String,
+        /// Submit-to-answer time of the rejected share, milliseconds.
+        latency_ms: Option<u32>,
+    },
+    /// TCP connect and Noise handshake are done. Times in milliseconds.
+    Connected {
+        /// TCP connect round trip (DNS excluded).
+        connect_ms: u32,
+        /// Noise NX handshake, one round trip.
+        handshake_ms: u32,
+    },
+    /// Submitted shares that got no answer within the no-reply timeout.
+    SharesNoReply {
+        /// How many shares.
+        count: u32,
     },
     /// Pool closed the Extended Channel.
     CloseChannel {
@@ -295,6 +312,8 @@ pub struct StratumV2Client {
     event_tx: mpsc::Sender<ClientEvent>,
     command_rx: mpsc::Receiver<ClientCommand>,
     shutdown: CancellationToken,
+    /// Submit times of shares the pool has not answered yet.
+    submit_clock: crate::pool_latency::SubmitClock,
 }
 
 impl StratumV2Client {
@@ -312,6 +331,7 @@ impl StratumV2Client {
             event_tx,
             command_rx,
             shutdown,
+            submit_clock: crate::pool_latency::SubmitClock::new(),
         }
     }
 
@@ -331,6 +351,7 @@ impl StratumV2Client {
 
         // TCP connect, trying each resolved address in turn
         let endpoint = format!("{}:{}", self.config.host, self.config.port);
+        let tcp_started = std::time::Instant::now();
         let stream = tokio::time::timeout(
             TCP_CONNECT_TIMEOUT,
             tokio::net::TcpStream::connect(addrs.as_slice()),
@@ -342,9 +363,12 @@ impl StratumV2Client {
         })?
         .map_err(|source| StratumV2Error::ConnectionFailed { endpoint, source })?;
 
-        debug!(host = %self.config.host, "TCP connection established");
+        let connect_ms = crate::pool_latency::millis(tcp_started.elapsed());
+        debug!(host = %self.config.host, connect_ms, "TCP connection established");
 
-        // Noise NX handshake (via stratum-apps)
+        // Noise NX handshake (via stratum-apps): one round trip
+        // (-> e, <- e ee s es), so it doubles as a handshake RTT reading.
+        let noise_started = std::time::Instant::now();
         let noise_stream = tokio::time::timeout(
             NOISE_HANDSHAKE_TIMEOUT,
             connect_with_noise(stream, Some(self.config.authority_key)),
@@ -353,7 +377,15 @@ impl StratumV2Client {
         .map_err(|_| StratumV2Error::Timeout("the Noise handshake".to_string()))?
         .map_err(|e| StratumV2Error::Handshake(e.to_string()))?;
 
-        info!(host = %self.config.host, "Noise NX handshake completed");
+        let handshake_ms = crate::pool_latency::millis(noise_started.elapsed());
+        info!(host = %self.config.host, connect_ms, handshake_ms, "Noise NX handshake completed");
+        // Sequence numbers restart at 0 on every connection.
+        self.submit_clock = crate::pool_latency::SubmitClock::new();
+        self.emit(ClientEvent::Connected {
+            connect_ms,
+            handshake_ms,
+        })
+        .await?;
 
         // Split + spawn reader task
         let (read_half, write_half) = noise_stream.into_split();
@@ -582,6 +614,12 @@ impl StratumV2Client {
                                 nonce = format!("{:#010x}", submit.nonce),
                                 "Submitting share to pool"
                             );
+                            let now = std::time::Instant::now();
+                            let mut lost = self.submit_clock.submitted(next_seq, now);
+                            lost += self.submit_clock.expire(now, crate::pool_latency::NO_REPLY_AFTER);
+                            if lost > 0 {
+                                self.emit(ClientEvent::SharesNoReply { count: lost }).await?;
+                            }
                             next_seq = next_seq.wrapping_add(1);
                             send_message(
                                 &mut write_half,
@@ -651,7 +689,14 @@ impl StratumV2Client {
             }
             AnyMessageOwned::Mining(MiningOwned::SubmitSharesSuccess(success)) => {
                 trace!(channel_id = success.channel_id, "SubmitShares.Success");
-                self.emit(ClientEvent::from(success)).await?;
+                let latencies = self
+                    .submit_clock
+                    .acked_upto(success.last_sequence_number, std::time::Instant::now());
+                let mut event = ClientEvent::from(success);
+                if let ClientEvent::SubmitSharesSuccess { latencies_ms, .. } = &mut event {
+                    *latencies_ms = latencies;
+                }
+                self.emit(event).await?;
                 Ok(ControlFlow::Continue(()))
             }
             AnyMessageOwned::Mining(MiningOwned::SubmitSharesError(error)) => {
@@ -661,7 +706,14 @@ impl StratumV2Client {
                     reason = error.error_code.as_utf8_or_hex(),
                     "SubmitShares.Error"
                 );
-                self.emit(ClientEvent::from(error)).await?;
+                let latency = self
+                    .submit_clock
+                    .rejected(error.sequence_number, std::time::Instant::now());
+                let mut event = ClientEvent::from(error);
+                if let ClientEvent::SubmitSharesError { latency_ms, .. } = &mut event {
+                    *latency_ms = latency;
+                }
+                self.emit(event).await?;
                 Ok(ControlFlow::Continue(()))
             }
             AnyMessageOwned::Common(CommonMessagesOwned::Reconnect(msg)) => {
@@ -759,6 +811,7 @@ impl From<SubmitSharesSuccess> for ClientEvent {
             channel_id: msg.channel_id,
             last_sequence_number: msg.last_sequence_number,
             new_submits_accepted_count: msg.new_submits_accepted_count,
+            latencies_ms: Vec::new(),
         }
     }
 }
@@ -769,6 +822,7 @@ impl From<SubmitSharesErrorOwned> for ClientEvent {
             channel_id: msg.channel_id,
             sequence_number: msg.sequence_number,
             reason: msg.error_code.as_utf8_or_hex(),
+            latency_ms: None,
         }
     }
 }

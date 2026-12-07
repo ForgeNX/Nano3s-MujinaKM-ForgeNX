@@ -32,6 +32,8 @@ pub enum ClientEvent {
         extranonce1: Vec<u8>,
         /// Extranonce2 size in bytes
         extranonce2_size: usize,
+        /// `mining.subscribe` request-to-response time, milliseconds.
+        subscribe_rtt_ms: Option<u32>,
     },
 
     /// New mining job received from pool
@@ -52,6 +54,8 @@ pub enum ClientEvent {
         job_id: String,
         /// Nonce that was accepted
         nonce: u32,
+        /// `mining.submit` to the pool's answer, milliseconds.
+        latency_ms: u32,
     },
 
     /// Share was rejected by pool
@@ -60,6 +64,14 @@ pub enum ClientEvent {
         job_id: String,
         /// Rejection reason from pool
         reason: String,
+        /// `mining.submit` to the pool's answer, milliseconds.
+        latency_ms: u32,
+    },
+
+    /// The pool did not answer a `mining.submit` within the timeout.
+    ShareNoReply {
+        /// Job ID of the unanswered share
+        job_id: String,
     },
 
     /// Disconnected from pool

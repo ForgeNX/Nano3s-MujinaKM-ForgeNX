@@ -156,9 +156,13 @@ impl ForcedRateSource {
                         SourceEvent::ClearJobs => SourceEvent::ClearJobs,
                         SourceEvent::PoolDifficulty(diff) => SourceEvent::PoolDifficulty(diff),
                         SourceEvent::LinkError(error) => SourceEvent::LinkError(error),
-                        SourceEvent::ShareResult { accepted, reason } => {
-                            SourceEvent::ShareResult { accepted, reason }
+                        SourceEvent::ShareResult { accepted, reason, latency_ms } => {
+                            SourceEvent::ShareResult { accepted, reason, latency_ms }
                         }
+                        SourceEvent::Connected { connect_ms, handshake_ms } => {
+                            SourceEvent::Connected { connect_ms, handshake_ms }
+                        }
+                        SourceEvent::ShareNoReply(n) => SourceEvent::ShareNoReply(n),
                     };
                     self.outer_event_tx.send(modified).await?;
                 }

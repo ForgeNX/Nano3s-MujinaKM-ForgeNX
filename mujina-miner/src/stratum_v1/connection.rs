@@ -30,6 +30,12 @@ pub trait Transport: Send {
 
     /// Write a JSON-RPC message.
     async fn write_message(&mut self, msg: &JsonRpcMessage) -> StratumResult<()>;
+
+    /// TCP connect round trip for this connection, milliseconds, when the
+    /// transport measured one (mock transports do not).
+    fn connect_rtt_ms(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Buffered TCP connection for Stratum protocol.
@@ -46,6 +52,9 @@ pub struct Connection {
 
     /// Line buffer for reading messages
     line_buf: String,
+
+    /// TCP connect round trip, set by [`Connection::connect`].
+    connect_rtt_ms: Option<u32>,
 }
 
 impl Connection {
@@ -58,6 +67,7 @@ impl Connection {
             reader: BufReader::new(read_half),
             writer: BufWriter::new(write_half),
             line_buf: String::with_capacity(4096),
+            connect_rtt_ms: None,
         }
     }
 
@@ -98,10 +108,16 @@ impl Connection {
 
         let mut last = format!("dns: {host} has no addresses");
         for addr in addrs {
+            // Timed per address: DNS is excluded, so this is one SYN /
+            // SYN-ACK round trip to the pool.
+            let started = std::time::Instant::now();
             match timeout(Duration::from_secs(8), TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => {
-                    debug!(%addr, "Connected to pool");
-                    return Ok(Self::new(stream));
+                    let rtt = crate::pool_latency::millis(started.elapsed());
+                    debug!(%addr, connect_ms = rtt, "Connected to pool");
+                    let mut conn = Self::new(stream);
+                    conn.connect_rtt_ms = Some(rtt);
+                    return Ok(conn);
                 }
                 Ok(Err(e)) => last = format!("connect {addr}: {e}"),
                 Err(_) => last = format!("connect {addr}: timed out"),
@@ -182,6 +198,10 @@ impl Transport for Connection {
 
         Ok(())
     }
+
+    fn connect_rtt_ms(&self) -> Option<u32> {
+        self.connect_rtt_ms
+    }
 }
 
 /// Forwards `Transport` methods through a `Box<dyn Transport>`.
@@ -193,6 +213,10 @@ impl Transport for Box<dyn Transport> {
 
     async fn write_message(&mut self, msg: &JsonRpcMessage) -> StratumResult<()> {
         (**self).write_message(msg).await
+    }
+
+    fn connect_rtt_ms(&self) -> Option<u32> {
+        (**self).connect_rtt_ms()
     }
 }
 

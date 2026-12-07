@@ -69,6 +69,9 @@ pub struct StratumV1Client {
     /// Initial difficulty to suggest during the handshake (before the main
     /// event loop). Subsequent re-suggestions arrive via `ClientCommand`.
     initial_suggest_difficulty: Option<f64>,
+
+    /// `mining.subscribe` round trip of this session, milliseconds.
+    subscribe_rtt_ms: Option<u32>,
 }
 
 /// Protocol state after successful subscription.
@@ -103,6 +106,7 @@ impl StratumV1Client {
             next_id: 1,
             state: None,
             initial_suggest_difficulty: None,
+            subscribe_rtt_ms: None,
         }
     }
 
@@ -122,6 +126,7 @@ impl StratumV1Client {
             next_id: 1,
             state: None,
             initial_suggest_difficulty,
+            subscribe_rtt_ms: None,
         }
     }
 
@@ -298,6 +303,7 @@ impl StratumV1Client {
     ) -> StratumResult<()> {
         use serde_json::json;
 
+        let started = std::time::Instant::now();
         let response = self
             .send_request(
                 conn,
@@ -306,6 +312,7 @@ impl StratumV1Client {
                 Duration::from_secs(30),
             )
             .await?;
+        self.subscribe_rtt_ms = Some(crate::pool_latency::millis(started.elapsed()));
 
         // Parse response
         // Manual parsing for better error context than serde tuple structs
@@ -456,14 +463,24 @@ impl StratumV1Client {
 
         // Convert to Stratum JSON format
         let submit_json = params.to_stratum_json();
-        let response = self
+        let started = std::time::Instant::now();
+        let response = match self
             .send_request(
                 conn,
                 "mining.submit",
                 Value::Array(submit_json),
-                Duration::from_secs(30),
+                crate::pool_latency::NO_REPLY_AFTER,
             )
-            .await?;
+            .await
+        {
+            Ok(response) => response,
+            Err(StratumError::Timeout) => {
+                let _ = self.event_tx.send(ClientEvent::ShareNoReply { job_id }).await;
+                return Err(StratumError::Timeout);
+            }
+            Err(e) => return Err(e),
+        };
+        let latency_ms = crate::pool_latency::millis(started.elapsed());
 
         // Parse response and emit appropriate event
         match response {
@@ -476,7 +493,11 @@ impl StratumV1Client {
                 let accepted = result.as_bool().unwrap_or(false);
                 if accepted {
                     self.event_tx
-                        .send(ClientEvent::ShareAccepted { job_id, nonce })
+                        .send(ClientEvent::ShareAccepted {
+                            job_id,
+                            nonce,
+                            latency_ms,
+                        })
                         .await
                         .map_err(|_| StratumError::Disconnected)?;
                 } else {
@@ -484,6 +505,7 @@ impl StratumV1Client {
                         .send(ClientEvent::ShareRejected {
                             job_id,
                             reason: "Pool returned false".to_string(),
+                            latency_ms,
                         })
                         .await
                         .map_err(|_| StratumError::Disconnected)?;
@@ -508,6 +530,7 @@ impl StratumV1Client {
                     .send(ClientEvent::ShareRejected {
                         job_id,
                         reason: reason.clone(),
+                        latency_ms,
                     })
                     .await
                     .map_err(|_| StratumError::Disconnected)?;
@@ -683,6 +706,7 @@ impl StratumV1Client {
             .send(ClientEvent::Subscribed {
                 extranonce1: extranonce1_bytes,
                 extranonce2_size: state.extranonce2_size,
+                subscribe_rtt_ms: self.subscribe_rtt_ms,
             })
             .await
             .map_err(|_| StratumError::Disconnected)?;
@@ -957,6 +981,7 @@ mod tests {
                 ClientEvent::Subscribed {
                     extranonce1,
                     extranonce2_size,
+                    ..
                 } => {
                     println!("\n[Subscribed]");
                     println!("  Extranonce1: {}", hex::encode(extranonce1));
@@ -1240,6 +1265,35 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_submit_reports_no_reply() {
+        use super::super::connection::MockTransport;
+
+        let (mut client, mut event_rx) = test_client();
+        // The pool side reads the submit and never answers.
+        let (mut transport, mut handle) = MockTransport::pair();
+        let pool = tokio::spawn(async move {
+            let _ = handle.recv().await;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            drop(handle);
+        });
+        let params = SubmitParams {
+            username: "worker".to_string(),
+            job_id: "job-late".to_string(),
+            extranonce2: vec![0x01, 0x02, 0x03, 0x04],
+            ntime: 0x12345678,
+            nonce: 0x1,
+            version_bits: None,
+        };
+        let err = client.submit(&mut transport, params).await.unwrap_err();
+        assert!(matches!(err, StratumError::Timeout), "{err:?}");
+        match event_rx.try_recv().expect("no-reply event") {
+            ClientEvent::ShareNoReply { job_id } => assert_eq!(job_id, "job-late"),
+            other => panic!("expected ShareNoReply, got {other:?}"),
+        }
+        pool.abort();
+    }
+
     #[tokio::test]
     async fn test_submit_share_accepted() {
         use super::super::connection::MockTransport;
@@ -1275,7 +1329,12 @@ mod tests {
         // Verify ShareAccepted event was emitted
         let event = event_rx.try_recv().expect("Expected ShareAccepted event");
         match event {
-            ClientEvent::ShareAccepted { job_id, nonce } => {
+            ClientEvent::ShareAccepted {
+                job_id,
+                nonce,
+                latency_ms,
+            } => {
+                assert!(latency_ms < 5_000, "mock answer is immediate");
                 assert_eq!(job_id, "job123");
                 assert_eq!(nonce, 0xdeadbeef);
             }
@@ -1318,7 +1377,7 @@ mod tests {
         // Verify ShareRejected event was emitted with reason
         let event = event_rx.try_recv().expect("Expected ShareRejected event");
         match event {
-            ClientEvent::ShareRejected { job_id, reason } => {
+            ClientEvent::ShareRejected { job_id, reason, .. } => {
                 assert_eq!(job_id, "job456");
                 assert_eq!(reason, "Low difficulty share");
             }
@@ -1362,7 +1421,7 @@ mod tests {
         // Verify ShareRejected event was emitted
         let event = event_rx.try_recv().expect("Expected ShareRejected event");
         match event {
-            ClientEvent::ShareRejected { job_id, reason } => {
+            ClientEvent::ShareRejected { job_id, reason, .. } => {
                 assert_eq!(job_id, "job789");
                 assert_eq!(reason, "Pool returned false");
             }

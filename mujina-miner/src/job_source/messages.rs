@@ -145,7 +145,19 @@ pub enum SourceEvent {
     ShareResult {
         accepted: bool,
         reason: Option<String>,
+        /// Time from writing the share to the pool's answer, milliseconds.
+        latency_ms: Option<u32>,
     },
+
+    /// A connection to the pool is up. `connect_ms` is the TCP connect
+    /// round trip; `handshake_ms` one protocol round trip at session start.
+    Connected {
+        connect_ms: Option<u32>,
+        handshake_ms: Option<u32>,
+    },
+
+    /// This many submitted shares got no answer from the pool in time.
+    ShareNoReply(u32),
 
     /// `mining.set_difficulty` for this connection. Applies to the current
     /// job and to every job after it. Shares below this are not submitted.

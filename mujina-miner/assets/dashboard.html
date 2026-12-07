@@ -235,6 +235,12 @@
       text-shadow:none; white-space:nowrap; }
     .pbadge-sv2 { color:#001b0b; background:var(--lime); box-shadow:0 0 8px rgba(200,255,0,.45); }
     .pbadge-sv1 { color:var(--lime); border:1px solid rgba(200,255,0,.45); opacity:.7; }
+    /* Pool latency: green under 100 ms, amber 100-300 ms, red over 300 ms or no reply. */
+    .plat { display:inline-flex; align-items:center; gap:6px; }
+    .plat::before { content:""; width:8px; height:8px; border-radius:50%; flex:none; background:currentColor; box-shadow:0 0 6px currentColor; }
+    .poollist .prow-live .pmeta.plat-green, .plat-green { color:var(--green); opacity:1; }
+    .poollist .prow-live .pmeta.plat-amber, .plat-amber { color:var(--amber); opacity:1; }
+    .poollist .prow-live .pmeta.plat-red, .plat-red { color:var(--mag); opacity:1; }
     @media (max-width: 720px) {
       .poollist[data-cols="3"], .poollist[data-cols="4"] {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2309,6 +2315,32 @@ function poolProtoBadge(p) {
     ? '<span class="pbadge pbadge-sv2" title="Stratum V2: encrypted and pool-authenticated">SV2 · encrypted</span>'
     : '<span class="pbadge pbadge-sv1" title="Stratum V1: plain text">SV1</span>';
 }
+// Pool latency. Colour comes from the share answer time (p95 when there
+// are enough answers, else the average), or the connect round trip before
+// the first answer. A pool that is down or has stopped answering is red.
+function latencyGrade(ms) {
+  if (ms == null || !isFinite(ms)) return 'red';
+  if (ms < 100) return 'green';
+  if (ms <= 300) return 'amber';
+  return 'red';
+}
+function poolLatency(p) {
+  const l = (p && p.latency_ms) || {};
+  const n = Number(l.share_samples) || 0;
+  const key = n >= 5 ? l.share_p95 : (n > 0 ? l.share_avg : l.connect);
+  const down = !(p && p.connected);
+  const cls = 'plat plat-' + (down ? 'red' : latencyGrade(key));
+  const ms = v => (v == null ? '--' : v + ' ms');
+  let text;
+  if (down) text = 'latency: no reply';
+  else if (n > 0) text = 'share ' + ms(l.share_last) + ' · avg ' + ms(l.share_avg) + ' · p95 ' + ms(l.share_p95);
+  else if (l.connect != null) text = 'connect ' + ms(l.connect);
+  else text = 'latency --';
+  const title = 'Connect ' + ms(l.connect) + ', handshake ' + ms(l.handshake)
+    + '; share answer last ' + ms(l.share_last) + ', avg ' + ms(l.share_avg) + ', p95 ' + ms(l.share_p95)
+    + ' over ' + n + ' shares' + (l.share_no_reply ? ('; ' + l.share_no_reply + ' with no reply') : '');
+  return { cls: cls, text: text, title: title };
+}
 function formatHs(hs) {
   const n = Number(hs) || 0;
   if (n >= 1e12) return (n/1e12).toFixed(2) + ' TH/s';
@@ -2341,12 +2373,14 @@ function renderFleetPools(d) {
     const rej = (p.rejected != null) ? p.rejected : '—';
     const hr = formatHs(p.hashrate_10m);
     const diff = (p.difficulty != null && p.difficulty !== '') ? p.difficulty : '—';
+    const lat = poolLatency(p);
     return '<div class="prow-live">'
       + '<span class="purl">Pool ' + (i+1) + ' · ' + poolHost(url) + ' ' + poolProtoBadge(p) + '</span>'
       + '<span class="pmeta' + stCls + '">' + st + (w ? (' · ' + w) : '') + '</span>'
       + '<span class="pmeta">' + hr + '</span>'
       + '<span class="pmeta">' + acc + ' acc / ' + rej + ' rej</span>'
       + '<span class="pmeta">diff ' + diff + '</span>'
+      + '<span class="pmeta ' + lat.cls + '" title="' + lat.title + '">' + lat.text + '</span>'
       + '</div>';
   }).join('');
 }

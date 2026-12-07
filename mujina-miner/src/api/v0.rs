@@ -2380,6 +2380,7 @@ async fn get_pools(State(state): State<SharedState>) -> Json<PoolsResponse> {
                 last_error: live.and_then(|s| s.last_error.clone()),
                 protocol: if sv2 { "sv2" } else { "sv1" }.to_string(),
                 encrypted: sv2,
+                latency_ms: live.map(|s| s.latency_ms.clone()).unwrap_or_default(),
             }
         })
         .collect();

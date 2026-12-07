@@ -448,6 +448,27 @@ pub struct RejectReason {
     pub count: u64,
 }
 
+/// Per-pool round-trip times in milliseconds (see `pool_latency`).
+///
+/// `connect` is the TCP connect round trip; `handshake` is one protocol
+/// round trip at session start (`mining.subscribe` on Stratum V1, the
+/// Noise NX exchange on V2). The `share_*` figures run from writing a share
+/// to the pool's accept or reject answer, over the last 64 answers. `null`
+/// means no reading yet. `share_no_reply` counts shares that got no answer
+/// within 30 s.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct PoolLatency {
+    pub connect: Option<u32>,
+    pub handshake: Option<u32>,
+    pub share_last: Option<u32>,
+    pub share_avg: Option<u32>,
+    pub share_p95: Option<u32>,
+    #[serde(default)]
+    pub share_samples: u32,
+    #[serde(default)]
+    pub share_no_reply: u64,
+}
+
 /// One pool in `GET /api/v0/pools`. The password is never returned.
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct PoolStatus {
@@ -483,6 +504,9 @@ pub struct PoolStatus {
     /// True when the link to the pool is encrypted (Stratum V2).
     #[serde(default)]
     pub encrypted: bool,
+    /// Connect and share-answer round-trip times, milliseconds.
+    #[serde(default)]
+    pub latency_ms: PoolLatency,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
@@ -578,6 +602,9 @@ pub struct SourceTelemetry {
     /// Latest connect failure. Absent once the session is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Connect and share-answer round-trip times, milliseconds.
+    #[serde(default)]
+    pub latency_ms: PoolLatency,
 }
 
 /// Serialize an `Option<f64>` so that whole numbers appear without a

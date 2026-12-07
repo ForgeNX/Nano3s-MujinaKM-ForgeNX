@@ -180,6 +180,28 @@ struct SourceEntry {
 
     /// Last connect or handshake error. Cleared once the session is up.
     last_error: Option<String>,
+
+    /// Connect and share-answer round-trip times.
+    latency: crate::pool_latency::LatencyTracker,
+}
+
+impl SourceEntry {
+    /// Folds a source event's round-trip timing into this pool's latency
+    /// figures. Events without timing are ignored.
+    fn note_link_timing(&mut self, event: &SourceEvent) {
+        match event {
+            SourceEvent::Connected {
+                connect_ms,
+                handshake_ms,
+            } => self.latency.record_connect(*connect_ms, *handshake_ms),
+            SourceEvent::ShareNoReply(count) => self.latency.record_no_reply(*count),
+            SourceEvent::ShareResult {
+                latency_ms: Some(ms),
+                ..
+            } => self.latency.record_share(*ms),
+            _ => {}
+        }
+    }
 }
 
 /// Whether to update alongside existing work or replace it.
@@ -411,6 +433,7 @@ impl Scheduler {
                         .collect(),
                     hashrate_10m: average_recent(&s.samples, 60),
                     hashrate_1h: average_recent(&s.samples, 360),
+                    latency_ms: s.latency.snapshot(),
                 })
                 .collect(),
         }
@@ -492,6 +515,7 @@ impl Scheduler {
             pool_difficulty: None,
             low_diff: 0,
             last_error: None,
+            latency: crate::pool_latency::LatencyTracker::new(),
         });
         source_events.insert(source_id, ReceiverStream::new(registration.event_rx));
         debug!(
@@ -1220,6 +1244,12 @@ impl Scheduler {
                             debug!(difficulty = diff, "Pool difficulty applied to current jobs");
                         }
 
+                        event @ (SourceEvent::Connected { .. } | SourceEvent::ShareNoReply(_)) => {
+                            if let Some(source) = self.sources.get_mut(source_id) {
+                                source.note_link_timing(&event);
+                            }
+                        }
+
                         SourceEvent::LinkError(error) => {
                             let mut down = false;
                             if let Some(source) = self.sources.get_mut(source_id) {
@@ -1234,8 +1264,13 @@ impl Scheduler {
                             }
                         }
 
-                        SourceEvent::ShareResult { accepted, reason } => {
+                        SourceEvent::ShareResult { accepted, reason, latency_ms } => {
                             if let Some(source) = self.sources.get_mut(source_id) {
+                                source.note_link_timing(&SourceEvent::ShareResult {
+                                    accepted,
+                                    reason: None,
+                                    latency_ms,
+                                });
                                 if accepted {
                                     source.accepted += 1;
                                 } else {
@@ -1755,7 +1790,44 @@ mod tests {
             pool_difficulty: None,
             low_diff: 0,
             last_error: None,
+            latency: crate::pool_latency::LatencyTracker::new(),
         })
+    }
+
+    #[test]
+    fn pool_latency_reaches_the_telemetry() {
+        let mut sched = Scheduler::new();
+        let a = add_source(&mut sched, "pool-0", 100, true);
+        let src = &mut sched.sources[a];
+        src.note_link_timing(&SourceEvent::Connected {
+            connect_ms: Some(23),
+            handshake_ms: Some(48),
+        });
+        for ms in [40, 60, 500] {
+            src.note_link_timing(&SourceEvent::ShareResult {
+                accepted: true,
+                reason: None,
+                latency_ms: Some(ms),
+            });
+        }
+        // An answer without a timing (untracked V2 batch entry) adds nothing.
+        src.note_link_timing(&SourceEvent::ShareResult {
+            accepted: false,
+            reason: Some("stale".into()),
+            latency_ms: None,
+        });
+        src.note_link_timing(&SourceEvent::ShareNoReply(2));
+        let t = sched.compute_miner_telemetry();
+        let l = &t.sources[0].latency_ms;
+        assert_eq!((l.connect, l.handshake), (Some(23), Some(48)));
+        assert_eq!(l.share_last, Some(500));
+        assert_eq!(l.share_avg, Some(200));
+        assert_eq!(l.share_p95, Some(500));
+        assert_eq!(l.share_samples, 3);
+        assert_eq!(l.share_no_reply, 2);
+        let json = serde_json::to_value(&t.sources[0]).unwrap();
+        assert_eq!(json["latency_ms"]["share_p95"], 500);
+        assert_eq!(json["latency_ms"]["connect"], 23);
     }
 
     #[tokio::test]

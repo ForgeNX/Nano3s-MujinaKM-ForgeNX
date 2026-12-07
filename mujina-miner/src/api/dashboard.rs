@@ -281,6 +281,7 @@ async fn serve_data(
             "hashrate_1h": s.hashrate_1h,
             "protocol": pool_protocol(s.url.as_deref()),
             "encrypted": s.url.as_deref().is_some_and(crate::pool_config::is_sv2_url),
+            "latency_ms": s.latency_ms,
         })).collect::<Vec<_>>(),
     }))
 }

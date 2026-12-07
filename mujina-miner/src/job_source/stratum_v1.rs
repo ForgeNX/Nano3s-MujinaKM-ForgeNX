@@ -154,6 +154,9 @@ pub struct StratumV1Source {
     /// Track if first accepted share has been logged
     first_share_logged: bool,
 
+    /// TCP connect round trip of the current connection, milliseconds.
+    connect_rtt_ms: Option<u32>,
+
     /// Expected hashrate (an estimate, not a measurement)
     expected_hashrate: HashRate,
 
@@ -199,6 +202,7 @@ impl StratumV1Source {
             shutdown,
             state: None,
             first_share_logged: false,
+            connect_rtt_ms: None,
             expected_hashrate: HashRate::default(),
             last_suggested_difficulty: None,
             cooldown_until: None,
@@ -288,7 +292,12 @@ impl StratumV1Source {
             ClientEvent::Subscribed {
                 extranonce1,
                 extranonce2_size,
+                subscribe_rtt_ms,
             } => {
+                let _ = self.event_tx.try_send(SourceEvent::Connected {
+                    connect_ms: self.connect_rtt_ms,
+                    handshake_ms: subscribe_rtt_ms,
+                });
                 info!(
                     pool = %self.config.url,
                     user = %self.config.username,
@@ -342,11 +351,16 @@ impl StratumV1Source {
                 }
             }
 
-            ClientEvent::ShareAccepted { job_id, nonce } => {
+            ClientEvent::ShareAccepted {
+                job_id,
+                nonce,
+                latency_ms,
+            } => {
                 SHARES_ACCEPTED.fetch_add(1, Ordering::Relaxed);
                 let _ = self.event_tx.try_send(SourceEvent::ShareResult {
                     accepted: true,
                     reason: None,
+                    latency_ms: Some(latency_ms),
                 });
                 if !self.first_share_logged {
                     self.first_share_logged = true;
@@ -366,13 +380,23 @@ impl StratumV1Source {
                 }
             }
 
-            ClientEvent::ShareRejected { job_id, reason } => {
+            ClientEvent::ShareRejected {
+                job_id,
+                reason,
+                latency_ms,
+            } => {
                 SHARES_REJECTED.fetch_add(1, Ordering::Relaxed);
                 let _ = self.event_tx.try_send(SourceEvent::ShareResult {
                     accepted: false,
                     reason: Some(reason.clone()),
+                    latency_ms: Some(latency_ms),
                 });
                 warn!(job_id = %job_id, reason = %reason, "Share rejected by pool");
+            }
+
+            ClientEvent::ShareNoReply { job_id } => {
+                let _ = self.event_tx.try_send(SourceEvent::ShareNoReply(1));
+                warn!(job_id = %job_id, "Pool did not answer a share in time");
             }
 
             ClientEvent::Disconnected => {
@@ -619,6 +643,7 @@ impl StratumV1Source {
             }
         };
 
+        self.connect_rtt_ms = transport.connect_rtt_ms();
         let client_handle = tokio::spawn(async move { client.run_with_transport(transport).await });
 
         // Main event loop
@@ -1637,6 +1662,13 @@ mod tests {
         do_handshake(&mut handle1).await;
         handle1.send(job_notification("job-1"));
 
+        // Session timing comes first: no TCP time from a mock transport,
+        // the subscribe round trip as the handshake.
+        let event = event_rx.recv().await.unwrap();
+        assert!(
+            matches!(event, SourceEvent::Connected { connect_ms: None, handshake_ms: Some(_) }),
+            "expected Connected, got {event:?}",
+        );
         let event = event_rx.recv().await.unwrap();
         assert!(
             matches!(event, SourceEvent::ReplaceJob(ref t) if t.id == "job-1"),
@@ -1659,6 +1691,13 @@ mod tests {
         do_handshake(&mut handle2).await;
         handle2.send(job_notification("job-2"));
 
+        // Session timing comes first: no TCP time from a mock transport,
+        // the subscribe round trip as the handshake.
+        let event = event_rx.recv().await.unwrap();
+        assert!(
+            matches!(event, SourceEvent::Connected { connect_ms: None, handshake_ms: Some(_) }),
+            "expected Connected, got {event:?}",
+        );
         let event = event_rx.recv().await.unwrap();
         assert!(
             matches!(event, SourceEvent::ReplaceJob(ref t) if t.id == "job-2"),
