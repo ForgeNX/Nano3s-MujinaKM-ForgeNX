@@ -1,0 +1,20 @@
+# SHA-256 manifest for the rtos_core.elf rebuild (v5.2.0-ixcanaan.14-rc2)
+#
+# Toolchain archive (Kendryte K230 toolchain directory)
+ed3202a2a23ad9275ba5bf9915bc678c721e0049f86d916e7af3a88ea41d6b19  riscv64-unknown-linux-musl-rv64imafdcv-lp64d-20221120.tar.bz2
+#
+# Vendor library fetched by rtos_core/tools/install_sdk.sh (kendryte/k230_sdk, slave libipcmsg)
+89c2df9e647d961dac749340ae65b80920e59b6faff528b2234bcd5cae18fb52  libipcmsg_slave.a
+#
+# rtos_core.elf shipped in v5.2.0-ixcanaan.14-rc1 (built with Canaan's own musl toolchain)
+521d1718b6d60409f258e3cdc4e65001bca30ed172f7f3ee2a681a84fa4e9591  rtos_core-shipped-14-rc1.elf
+# Unmodified rtos_core source rebuilt with the 20221120 toolchain (two build directories;
+# only DWARF debug info differs between them, from the absolute build path)
+ca2979153345eea9676197d0eef838660eb1860578cc853412a9da09e1b586fe  rtos_core-rebuilt-unmodified.elf
+429b407a0df79ab5c4b4652b94e9c7c754abe08bf1dff223c7ef50aea70d3503  rtos_core-rebuilt-unmodified-other-dir.elf
+# rtos_core with the ipc6.log rotate fix, built with the 20221120 toolchain (embedded in rc2)
+dddaa89d13fbedad85a6e167e5f7d860c0708aebedafd9b7634b0cd69dc310e0  rtos_core-14-rc2.elf
+#
+# v5.2.0-ixcanaan.14-rc2
+2dd015b3787f21a3bdd398c80e8fda49996b9fe6d19f1796aed39a0a6ca00d66  mujina-minerd-v5.2.0-ixcanaan.14-rc2
+e80925fe33e94d361e9bf0e61bee7e2cb398088bd023397c62a7189351d910aa  nano-mujina-v5.2.0-ixcanaan.14-rc2-bundle.bin
