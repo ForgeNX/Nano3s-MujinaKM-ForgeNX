@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>K230 web flasher: local test page</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 2em auto; padding: 0 1em; }
+  fieldset { margin: 1em 0; }
+  label { display: block; margin: .4em 0; }
+  input[type=text] { width: 100%; font-family: monospace; }
+  progress { width: 100%; }
+  #log { background: #111; color: #ddd; padding: .8em; height: 18em; overflow: auto; white-space: pre-wrap; font: 12px/1.4 monospace; }
+  .warn { background: #fff3cd; border: 1px solid #e0c060; padding: .6em .8em; }
+</style>
+</head>
+<body>
+<h1>K230 web flasher: local test page</h1>
+<p class="warn">Local testing only. Flashing writes the whole SPI NAND, including /data (Wi-Fi, pool settings and the factory calibration). Serve this folder over http://localhost or https. WebUSB needs Chrome or Edge on a desktop.</p>
+<p id="support"></p>
+
+<fieldset>
+  <legend>1. Image</legend>
+  <label>File (.kdimg.gz or .kdimg) <input id="file" type="file" accept=".kdimg,.gz"></label>
+  <label>SHA-256 of the file as published <input id="sha" type="text" placeholder="64 hex characters"></label>
+  <label>Size in bytes <input id="size" type="text" readonly></label>
+  <button id="hash" disabled>Fill SHA-256 from the file (only for files you trust)</button>
+</fieldset>
+
+<fieldset>
+  <legend>2. Device</legend>
+  <p>Remove the Wi-Fi dongle, connect a USB-A to USB-A data cable, hold BOOT and plug in power.</p>
+  <button id="connect">Connect</button> <span id="dev">No device selected.</span>
+</fieldset>
+
+<fieldset>
+  <legend>3. Flash</legend>
+  <label><input id="ack" type="checkbox"> I understand this erases the whole miner.</label>
+  <button id="flash" disabled>Flash</button> <button id="cancel" disabled>Cancel</button>
+  <p><span id="phase">Idle</span> <span id="bytes"></span></p>
+  <progress id="bar" max="1" value="0"></progress>
+</fieldset>
+
+<div id="log"></div>
+
+<script type="module">
+import { isSupported, connect, flash } from './assets/js/k230-flasher.js';
+
+const $ = (id) => document.getElementById(id);
+const log = (line) => { $('log').textContent += line + '\n'; $('log').scrollTop = 1e9; };
+let device = null, file = null, abort = null;
+
+$('support').textContent = isSupported() ? 'WebUSB is available.' : 'WebUSB is not available here (needs Chrome or Edge on desktop, over https or localhost).';
+
+function update() {
+  const ok = device && file && /^[0-9a-f]{64}$/i.test($('sha').value.trim()) && $('ack').checked && !abort;
+  $('flash').disabled = !ok;
+  $('cancel').disabled = !abort;
+  $('hash').disabled = !file || !!abort;
+}
+
+$('file').addEventListener('change', () => {
+  file = $('file').files[0] || null;
+  $('size').value = file ? String(file.size) : '';
+  update();
+});
+$('sha').addEventListener('input', update);
+$('ack').addEventListener('change', update);
+$('hash').addEventListener('click', async () => {
+  const d = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  $('sha').value = Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+  update();
+});
+
+$('connect').addEventListener('click', async () => {
+  try {
+    device = await connect();
+    $('dev').textContent = 'Selected: ' + (device.productName || 'USB') + ' ' + device.vendorId.toString(16) + ':' + device.productId.toString(16).padStart(4, '0');
+    log('Device selected.');
+  } catch (e) {
+    device = null;
+    $('dev').textContent = e.name === 'NotFoundError' ? 'No device chosen.' : 'Connect failed: ' + e.message;
+  }
+  update();
+});
+
+$('cancel').addEventListener('click', () => { if (abort) { log('Cancel requested...'); abort.abort(); } });
+
+$('flash').addEventListener('click', async () => {
+  abort = new AbortController();
+  update();
+  try {
+    await flash(device, file, {
+      sha256: $('sha').value.trim().toLowerCase(),
+      size: file.size,
+      signal: abort.signal,
+      onLog: log,
+      onProgress: (done, total, phase) => {
+        $('phase').textContent = phase;
+        $('bytes').textContent = total ? done + ' / ' + total : '';
+        $('bar').max = total || 1;
+        $('bar').value = done;
+      },
+    });
+    log('Finished.');
+  } catch (e) {
+    log((e.name === 'AbortError' ? 'Cancelled: ' : 'Stopped (' + e.name + '): ') + e.message);
+    if (e.name === 'ReconnectRequiredError') device = null;
+  } finally {
+    abort = null;
+    update();
+  }
+});
+</script>
+</body>
+</html>

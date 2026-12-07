@@ -1,0 +1,22 @@
+{
+  "_comment": "Simulated K230 for the transfer-log comparison. Values not known from hardware (CPU info strings, IN endpoint, chunk sizes, block size) are plausible stand-ins; the host code under test must behave identically whatever they are.",
+  "vendorId": 10737,
+  "productId": 560,
+  "configurationValue": 1,
+  "interfaceNumber": 0,
+  "interfaceClass": 255,
+  "brom": { "cpu_info": "K230 BootROM", "ep_in": 129, "ep_out": 1 },
+  "uboot": {
+    "cpu_info": "Uboot Stage for K230",
+    "ep_in": 129,
+    "ep_out": 2,
+    "out_chunk_size": 131072,
+    "in_chunk_size": 131072,
+    "capacity": 268435456,
+    "blk_size": 2048,
+    "erase_size": 131072,
+    "bitfields": 0
+  },
+  "loader_address": 2151022592,
+  "loader_sha256": "685215d34c1567e39f919b8dfd462e276c167061293bbce74fcfd62d28bb9c1f"
+}
