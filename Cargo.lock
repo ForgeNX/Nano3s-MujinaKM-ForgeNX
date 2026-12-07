@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "mujina-miner"
-version = "5.2.0-ixcanaan.13"
+version = "5.2.0-ixcanaan.14-rc1"
 dependencies = [
  "anyhow",
  "async-trait",

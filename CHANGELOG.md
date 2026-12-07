@@ -1,5 +1,36 @@
 # Changelog
 
+## v5.2.0-ixcanaan.14-rc1 (Unreleased, Avalon Nano 3S)
+- **Whole-chain stall recovery**: on .12 the chain stopped mining for
+  15 h. rtos_core's STATUS slowed from one per 15 s to about one per
+  90 s, then 11 of 12 chips lost telemetry and power fell to about 59 W.
+  The stale-status reboot never fired, because a STATUS still landed
+  inside its 300 s window, and the dead-chip watch only judges single
+  chips. A new chain-stall watch now looks at the chain as a whole after
+  a 180 s warmup. It trips on any of: no nonce for a known job for
+  10 min (longer when the difficulty makes shares rare, up to 4 h); 7 or
+  more chips missing or without telemetry, or the chain at 0 GH/s, for
+  2 min; fewer than 7 STATUS messages in 5 min. It escalates one rung
+  per failed step: chain re-init (at most 2 in 30 min), then a minerd
+  restart (at most once an hour), then a reboot through the existing
+  recovery-reboot path (at most once an hour; while that limit holds,
+  the flag stays up and it asks again every 10 min).
+- **Pool outages are not stalls**: nonces count, not accepted shares.
+  The no-nonce check is off while no new job has arrived for 5 min, and
+  nothing is judged while the chain is idle, paused or has no job.
+- **API and dashboard**: `GET /api/v0/boards/{name}/chain-stall` and
+  `/nano3s-detail` (`chain_stall`) report the `stalled` flag, the state
+  (`ok`, `warmup`, `suspect`, `recovering`, `stalled`), the signals that
+  are true now and the ones that started the last step, and the re-init,
+  restart, reboot and recovery counters. The dashboard alert banner and
+  the Info page show it. `POST .../chip-health/reset` also clears this
+  flag.
+- **Dead-chip watch**: 7 or more dead chips at once are left to the
+  chain-stall watch, so the two do not re-init the same chain.
+- **Power target**: the power-target loop holds the rail and clock while
+  a stall is suspected. On .12 it read the idle chain's low draw as
+  headroom and stepped the rail from 3964 to 3990 mV.
+
 ## v5.2.0-ixcanaan.13 (Unreleased, Avalon Nano 3S)
 - **Pool latency**: every pool, V1 and SV2, now reports connect time
   (TCP), handshake time (V1 subscribe, SV2 Noise handshake) and share
