@@ -359,6 +359,14 @@
       margin: 0 0 4px; color: #fff; text-shadow: 0 0 8px var(--cyan); text-transform: uppercase;
     }
     .sheet .subhead { font-size: 11px; color: var(--dim); letter-spacing: .1em; text-transform: uppercase; margin-bottom: 4px; }
+    details.advsec { margin-top: 18px; }
+    details.advsec > summary { cursor: pointer; list-style: none; }
+    details.advsec > summary::-webkit-details-marker { display: none; }
+    details.advsec > summary::before { content: ""; width: 0; height: 0; border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s; }
+    details.advsec[open] > summary::before { transform: rotate(90deg); }
+    .exptag { margin-left: auto; padding: 2px 7px; border: 1px solid var(--amber); color: var(--amber); font-size: 9px; letter-spacing: .14em; text-shadow: none; }
+    .expnote { border-left: 2px solid var(--amber); padding-left: 10px; color: var(--amber); }
+    .expack { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--dim); cursor: pointer; }
     .modalsec {
       display: flex; align-items: center; gap: 8px; font-family: 'Orbitron', sans-serif; font-weight: 700;
       font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--cyan);
@@ -1187,8 +1195,48 @@
       <div class="boardtabs" id="tuneBoardTabs" style="display:none;margin:10px 0 14px 0"></div>
       <div class="note" id="powerLine" style="display:none"></div>
       <div class="note" id="tuningNone" style="display:none">No tuning controls for this board.</div>
+
+  <div id="manualSection" style="display:none">
+  <div class="sec">Live Tuning<span class="sec-sub">clock frequency &amp; core voltage</span></div>
+  <div class="card" style="max-width:560px">
+    <div class="row" id="tunePresetRow">
+      <label for="tunePreset">Mode</label>
+      <select id="tunePreset" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
+        <option value="custom">Custom</option>
+        <option value="174,194,214,234">LOW — 174-234MHz · 62W</option>
+        <option value="302,322,342,362" selected>MID — 302-362MHz · 95W</option>
+        <option value="396,416,436,456">HIGH — 396-456MHz · 130W</option>
+      </select>
+      <small style="color:var(--dim);display:block;margin-top:4px">
+        Canaan's official Nano 3S rows (<code>board_cali_nano3s.h</code>). A mode sets the clock and power target;
+        its voltage is only the starting seed: the rail then walks 26&nbsp;mV every 5&nbsp;s toward the
+        power target (Canaan FIT_POUT) and never starts below the current rail. High stops at 130&nbsp;W
+        on the factory supply (Canaan's row is 133&nbsp;W); an aftermarket PSU ceiling replaces that cap.
+      </small>
+    </div>
+    <div class="row">
+      <label for="tuneFreq">Base Frequency <small style="color:var(--dim)">MHz (domains step +20 each)</small></label>
+      <input type="number" id="tuneFreq" name="manual_base_freq_mhz" min="100" max="520" step="1" value="302" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="tuneVolt">Core Voltage <small style="color:var(--dim)">mV</small></label>
+      <input type="number" id="tuneVolt" name="manual_core_voltage_mv" min="3200" max="3990" step="1" value="3300" autocomplete="off">
+    </div>
+    <div class="row" id="tunePowerRow">
+      <label for="tunePowerTarget">Power Target <small style="color:var(--dim)">W (power-target loop, capped at the PSU ceiling, blank = leave unchanged)</small></label>
+      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="130" step="0.1" value="95" autocomplete="off">
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">
+      <button class="btn pri wbtn" id="tuneApply">Apply Mode</button>
+    </div>
+    <div class="msg" id="tuneMsg"></div>
+  </div>
+  </div>
+
       <div id="ownSection" style="display:none">
-      <div class="modalsec" style="margin-top:12px">Auto Tuner</div>
+      <details class="advsec" id="ownAdvanced">
+      <summary class="modalsec">Advanced Tuning: Auto Tuner <span class="exptag">Experimental</span></summary>
+      <div class="note expnote" id="ownExpNote">Experimental and off by default. The auto tuner was not built on Canaan's data: Canaan's firmware runs fixed rows with a power servo, which is what the Live Tuning modes above do. Use it only while you watch the board.</div>
       <div id="ownCur">tuner status loading&hellip;</div>
       <div class="row">
         <label for="ownProfile">Profile</label>
@@ -1231,50 +1279,14 @@
           </label>
         </div>
       </div>
+      <label class="expack" for="ownExpAck"><input type="checkbox" id="ownExpAck" autocomplete="off"> I understand the auto tuner is experimental</label>
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:8px">
         <button class="btn pri wbtn" id="ownApply" type="button">Apply</button>
       </div>
       <div class="msg" id="ownMsg"></div>
-      <div class="note">Using any Live Tuning control below switches the auto tuner off.</div>
+      <div class="note">Using any Live Tuning control above switches the auto tuner off.</div>
+      </details>
       </div>
-
-  <div id="manualSection" style="display:none">
-  <div class="sec">Live Tuning<span class="sec-sub">clock frequency &amp; core voltage</span></div>
-  <div class="card" style="max-width:560px">
-    <div class="row" id="tunePresetRow">
-      <label for="tunePreset">Mode</label>
-      <select id="tunePreset" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
-        <option value="custom">Custom</option>
-        <option value="174,194,214,234">LOW — 174-234MHz · 62W</option>
-        <option value="302,322,342,362" selected>MID — 302-362MHz · 95W</option>
-        <option value="396,416,436,456">HIGH — 396-456MHz · 130W</option>
-      </select>
-      <small style="color:var(--dim);display:block;margin-top:4px">
-        Canaan's official Nano 3S rows (<code>board_cali_nano3s.h</code>). A mode sets the clock and power target;
-        its voltage is only the starting seed: the rail then walks 26&nbsp;mV every 5&nbsp;s toward the
-        power target (Canaan FIT_POUT) and never starts below the current rail. High stops at 130&nbsp;W
-        on the factory supply (Canaan's row is 133&nbsp;W); an aftermarket PSU ceiling replaces that cap.
-      </small>
-    </div>
-    <div class="row">
-      <label for="tuneFreq">Base Frequency <small style="color:var(--dim)">MHz (domains step +20 each)</small></label>
-      <input type="number" id="tuneFreq" name="manual_base_freq_mhz" min="100" max="520" step="1" value="302" autocomplete="off">
-    </div>
-    <div class="row">
-      <label for="tuneVolt">Core Voltage <small style="color:var(--dim)">mV</small></label>
-      <input type="number" id="tuneVolt" name="manual_core_voltage_mv" min="3200" max="3990" step="1" value="3300" autocomplete="off">
-    </div>
-    <div class="row" id="tunePowerRow">
-      <label for="tunePowerTarget">Power Target <small style="color:var(--dim)">W (power-target loop, capped at the PSU ceiling, blank = leave unchanged)</small></label>
-      <input type="number" id="tunePowerTarget" name="manual_power_target_w" min="20" max="130" step="0.1" value="95" autocomplete="off">
-    </div>
-    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">
-      <button class="btn pri wbtn" id="tuneApply">Apply Mode</button>
-    </div>
-    <div class="msg" id="tuneMsg"></div>
-  </div>
-  </div>
-
     <div style="display:flex;gap:10px;margin-top:16px">
       <button type="button" class="btn" id="tuneAdvanced">Advanced Tuning</button>
     </div>
@@ -2928,6 +2940,7 @@ function renderOwnerTune(o) {
     }
     $('ownContinuous').checked = !!o.continuous;
     syncContinuousUI();
+    if (o.enabled || o.continuous) { $('ownAdvanced').open = true; $('ownExpAck').checked = true; }
     OWN_SYNCED = true;
   }
   syncTargetMode();
@@ -3009,6 +3022,8 @@ async function applyOwner() {
   if (!caps || !safeUrl(caps.tuner)) { setMsg('ownMsg', 'tuner not available for this board'); return; }
   if (writeBusy('ownMsg')) return;
   const sel = $('ownProfile'), v = sel.value, label = sel.options[sel.selectedIndex].textContent;
+  const turningOn = v !== 'off' && !(LAST_OWNER_STATUS && LAST_OWNER_STATUS.enabled);
+  if (turningOn && !$('ownExpAck').checked) { setMsg('ownMsg', 'The auto tuner is experimental: tick the box above to turn it on'); return; }
 
   if (v === 'target') {
     const val = parseFloat($('ownTargetVal').value), inp = $('ownTargetVal');
