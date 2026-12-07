@@ -979,12 +979,12 @@
 
   <!-- Alert Banner for Thermal & Hardware Warnings -->
   <div class="alert-banner" id="alertBanner">
-    <span id="alertText">⚠️ Thermal Warning: ASIC temperature elevated</span>
+    <span id="alertText">Thermal warning: ASIC temperature elevated</span>
   </div>
 
   <div class="modal menusheet" id="menu-power">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Power</h2>
   <!-- Power Controls -->
   <div class="sec">Power Controls<span class="sec-sub">Idle the chain, restart the miner or reboot the device</span></div>
@@ -1018,7 +1018,7 @@
       <input type="number" id="psuCustomInput" min="50" max="140" step="1" value="135" style="width:90px">
     </div>
     <div id="psuOverclockWarning" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(255,170,0,0.12);border:1px solid rgba(255,170,0,0.3);color:var(--amber,#ffaa00);font-size:12px;line-height:1.4">
-      ⚠️ <strong>Overclock / Headroom Warning:</strong> Exceeds the standard 80% USB-PD continuous duty rating. Requires a high-grade 140W+ GaN adapter or a dedicated Mean Well DC power supply (e.g. 24–28V via XT30). Board VRM ceiling (140W) and thermal trip backstops remain permanently enforced.
+      <strong>Overclock / Headroom Warning:</strong> Exceeds the standard 80% USB-PD continuous duty rating. Requires a high-grade 140W+ GaN adapter or a dedicated Mean Well DC power supply (e.g. 24–28V via XT30). Board VRM ceiling (140W) and thermal trip backstops remain permanently enforced.
     </div>
     <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
       <button class="btn pri wbtn" id="psuApplyBtn" type="button">Apply Power Profile</button>
@@ -1031,7 +1031,7 @@
 
   <div class="modal menusheet" id="menu-tuning">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Tuning</h2>
       <div class="boardtabs" id="tuneBoardTabs" style="display:none;margin:10px 0 14px 0"></div>
       <div class="note" id="powerLine" style="display:none"></div>
@@ -1104,7 +1104,7 @@
 
   <div class="modal menusheet" id="menu-fan">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Fan</h2>
       <div class="boardtabs" id="fanBoardTabs" style="display:none;margin:10px 0 14px 0"></div>
   <div id="fanSection" style="display:none">
@@ -1134,7 +1134,7 @@
 
   <div class="modal menusheet" id="menu-curve">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Fan Curve</h2>
   <div id="curveSection" style="display:none">
   <!-- Fan Curve -->
@@ -1159,7 +1159,7 @@
 
   <div class="modal menusheet" id="menu-pool">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Pool</h2>
   <div class="sec" id="pool">Pool Settings<span class="sec-sub" id="poolApplyNote">saved immediately</span></div>
   <div class="card" id="poolCard" style="max-width:560px">
@@ -1187,7 +1187,7 @@
 
   <div class="modal menusheet" id="menu-display">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Display</h2>
       <div class="sec">Theme<span class="sec-sub">saved in this browser</span></div>
       <div class="card" style="max-width:560px">
@@ -1979,7 +1979,7 @@ function checkAlerts(d) {
     if (b.asic_c != null && b.asic_c >= alertAt) alerts.push(b.board_name + ' ASIC Temp High (' + (typeof b.asic_c === 'number' ? b.asic_c.toFixed(1) : b.asic_c) + '°C' + (limit != null ? ', limit ' + limit.toFixed(0) + '°C' : '') + ')');
     if (b.fail_rate_pct != null && b.fail_rate_pct >= 35) alerts.push(b.board_name + ' SmartSpeed Fail Rate High (' + (typeof b.fail_rate_pct === 'number' ? b.fail_rate_pct.toFixed(1) : b.fail_rate_pct) + '%)');
   });
-  if (alerts.length) { banner.classList.add('show'); text.textContent = '⚠️ ' + alerts.join(' · '); }
+  if (alerts.length) { banner.classList.add('show'); text.textContent = alerts.join(' · '); }
   else banner.classList.remove('show');
 }
 
@@ -2212,7 +2212,7 @@ async function applyTuning() {
   lockWrites();
   try {
     await sendJson('PATCH', caps.manual_tuning, body);
-    setMsg('tuneMsg', 'applied: ' + label + ' ✓', true);
+    setMsg('tuneMsg', 'applied: ' + label + '', true);
   } catch (e) { setMsg('tuneMsg', 'tuning failed (' + e.message + ')'); }
 }
 
@@ -2233,7 +2233,7 @@ async function applyFan() {
   lockWrites();
   try {
     await sendJson('PATCH', boardUrl('fan', name), body);
-    setMsg('fanMsg', mode === 'manual' ? 'applied: manual duty ' + duty + '% ✓' : 'applied: auto ✓', true);
+    setMsg('fanMsg', mode === 'manual' ? 'applied: manual duty ' + duty + '%' : 'applied: auto', true);
   } catch (e) { setMsg('fanMsg', 'fan command failed (' + e.message + ')'); }
 }
 
@@ -2311,7 +2311,7 @@ async function applyCurve() {
     const d = await r.json();
     if (d.points) CURVE_POINTS = d.points;
     renderCurveRows(); drawCurvePreview();
-    setMsg('curveMsg', 'saved ✓ (' + CURVE_POINTS.length + ' points)', true);
+    setMsg('curveMsg', 'saved (' + CURVE_POINTS.length + ' points)', true);
   } catch (e) { setMsg('curveMsg', 'save failed (' + e.message + ')'); }
 }
 
@@ -2327,7 +2327,7 @@ async function togglePause() {
   lockWrites();
   try {
     await sendJson('PATCH', boardUrl('pause', name), { paused: want });
-    setMsg('powerMsg', want ? 'paused ✓ — chain idle, takes ~5-10s to fully settle' : 'resuming ✓ — hashrate recovers over ~15-30s', true);
+    setMsg('powerMsg', want ? 'paused — chain idle, takes ~5-10s to fully settle' : 'resuming — hashrate recovers over ~15-30s', true);
   } catch (e) { setMsg('powerMsg', (want ? 'pause' : 'resume') + ' failed (' + e.message + ')'); }
   pauseBusy = false;
 }
@@ -2423,7 +2423,7 @@ async function applyPsuProfile() {
   try {
     await sendJson('PATCH', '/api/v0/boards/' + encodeURIComponent(name) + '/psu', { override_max_w: target });
     const label = mode === 'stock' ? 'Standard 112W Safe PD' : mode === 'aggressive' ? 'Aggressive 130W' : target + 'W Custom Ceiling';
-    setMsg('psuMsg', 'Power profile saved ✓ (' + label + ')', true);
+    setMsg('psuMsg', 'Power profile saved (' + label + ')', true);
     setTimeout(loadPsuConfig, 1500);
     if (typeof pollOwnerTune === 'function') setTimeout(pollOwnerTune, 1500);
   } catch (e) {
@@ -2461,7 +2461,7 @@ async function savePool() {
     let tail = ' — restart the miner to apply';
     if (how === 'live') tail = ' — applied live';
     else if (how === 'reboot') tail = ' — reboot the device to apply (mining stops for a couple of minutes)';
-    setMsg('poolMsg', 'saved ✓' + tail, true);
+    setMsg('poolMsg', 'saved' + tail, true);
     const canApply = (how === 'reboot' && dev.can_reboot) || (how === 'restart' && dev.can_restart_miner);
     const pr = $('poolReboot');
     pr.disabled = false;

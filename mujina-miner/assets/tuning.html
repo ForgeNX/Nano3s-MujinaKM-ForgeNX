@@ -886,7 +886,7 @@ async function saveFanThermostat() {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chip_temp_target_c: v }),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('fanThermMsg').textContent = 'target set ✓';
+    $('fanThermMsg').textContent = 'target set';
     $('fanThermMsg').className = 'msg ok';
   } catch (e) { $('fanThermMsg').textContent = 'failed: ' + e; $('fanThermMsg').className = 'msg err'; }
 }
@@ -1266,7 +1266,7 @@ async function stApply() {
   try {
     await stPost('/api/v0/boards/nano3s-0/chip-targets', { targets_mhz: targets });
     ST_LOCAL = {};
-    $('stMsg').textContent = 'applied live ✓ (not saved yet)'; $('stMsg').className = 'msg ok';
+    $('stMsg').textContent = 'applied live (not saved yet)'; $('stMsg').className = 'msg ok';
     setTimeout(loadStation, 400);
   } catch (e) {
     const ack = /ack_required/.test(String(e));
@@ -1279,7 +1279,7 @@ async function stSave() {
   try {
     await stPost('/api/v0/boards/nano3s-0/chip-targets/save');
     ST_LOCAL = {};
-    $('stMsg').textContent = 'saved ✓'; $('stMsg').className = 'msg ok';
+    $('stMsg').textContent = 'saved'; $('stMsg').className = 'msg ok';
     setTimeout(loadStation, 400);
   } catch (e) { $('stMsg').textContent = 'save failed: ' + e; $('stMsg').className = 'msg err'; }
 }
@@ -1288,7 +1288,7 @@ async function stRevert() {
   $('stMsg').textContent = 'reverting…'; $('stMsg').className = 'msg';
   try {
     await stPost('/api/v0/boards/nano3s-0/chip-targets/revert');
-    $('stMsg').textContent = 'reverted to saved ✓'; $('stMsg').className = 'msg ok';
+    $('stMsg').textContent = 'reverted to saved'; $('stMsg').className = 'msg ok';
     setTimeout(loadStation, 400);
   } catch (e) { $('stMsg').textContent = 'revert failed: ' + e; $('stMsg').className = 'msg err'; }
 }
@@ -1304,7 +1304,7 @@ async function gtApply() {
       voltage_mv: mv
     });
     GT_APPLIED = { mhz, mv };
-    $('gtMsg').textContent = 'applied ✓  PLL ' + domains(mhz).join('/') + ' MHz at ' + mv + ' mV (also written to tuning.conf)';
+    $('gtMsg').textContent = 'applied: PLL ' + domains(mhz).join('/') + ' MHz at ' + mv + ' mV (also written to tuning.conf)';
     $('gtMsg').className = 'msg ok';
     syncGlobalInputs();
     setTimeout(loadStation, 400);
@@ -1360,7 +1360,7 @@ async function factoryApply() {
     GT_APPLIED = { mhz: p.freq[0], mv: p.volt };
     GT_LOCAL = { ...GT_APPLIED };
     syncGlobalInputs();
-    $('factoryMsg').textContent = 'applied ' + p.label + ' ✓  PLL ' + p.freq.join('/') + ' MHz, seed ' + p.volt + ' mV, target ' + p.power_target.toFixed(0) + ' W';
+    $('factoryMsg').textContent = 'applied ' + p.label + ': PLL ' + p.freq.join('/') + ' MHz, seed ' + p.volt + ' mV, target ' + p.power_target.toFixed(0) + ' W';
     $('factoryMsg').className = 'msg ok';
     setTimeout(loadStation, 400);
   } catch (e) { $('factoryMsg').textContent = 'apply failed: ' + e; $('factoryMsg').className = 'msg err'; }
@@ -1509,7 +1509,7 @@ async function savePsuType() {
     if (!isFinite(w) || w < 40 || w > hi) { $('psuMsg').textContent = 'declared rating must be 40–' + hi + ' W'; $('psuMsg').className = 'msg err'; return; }
     body.declared_w = w;
   }
-  try { await patchPsu(body, 'power input saved ✓'); }
+  try { await patchPsu(body, 'power input saved'); }
   catch (e) { $('psuMsg').textContent = 'save failed: ' + e.message; $('psuMsg').className = 'msg err'; }
 }
 
@@ -1526,7 +1526,7 @@ function closeRisk() { $('riskDlg').hidden = true; if (PSU_STATE) renderPsu(PSU_
 async function onOverrideSwitch() {
   const want = $('psuOvrSwitch').checked;
   if (!want) {
-    try { await patchPsu({ override: false }, 'override off — back on the safe profile ✓'); }
+    try { await patchPsu({ override: false }, 'override off — back on the safe profile'); }
     catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
     return;
   }
@@ -1547,7 +1547,7 @@ async function enableAtOwnRisk() {
 async function saveOverrideCap() {
   const w = parseFloat($('psuOvrCap').value), hi = parseFloat($('psuOvrCap').max);
   if (!isFinite(w) || w < 20 || w > hi) { $('psuMsg').textContent = 'override cap must be 20–' + hi + ' W'; $('psuMsg').className = 'msg err'; return; }
-  try { await patchPsu({ override_cap_w: w }, 'override cap ' + w + ' W ✓'); }
+  try { await patchPsu({ override_cap_w: w }, 'override cap ' + w + ' W'); }
   catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
 }
 
@@ -1563,7 +1563,7 @@ function bindPsu() {
   $('psuOvrSwitch').addEventListener('change', onOverrideSwitch);
   $('psuOvrCapSave').addEventListener('click', saveOverrideCap);
   $('psuAckRevoke').addEventListener('click', async () => {
-    try { await patchPsu({ ack_revoke: true }, 'acknowledgment forgotten; override off ✓'); }
+    try { await patchPsu({ ack_revoke: true }, 'acknowledgment forgotten; override off'); }
     catch (e) { $('psuMsg').textContent = 'failed: ' + e.message; $('psuMsg').className = 'msg err'; }
   });
   $('riskAck').addEventListener('input', () => { $('riskEnable').disabled = $('riskAck').value.trim() !== 'I ACCEPT'; });

@@ -348,7 +348,7 @@ async function pollForReboot(msg, btn) {
     try {
       const r = await fetch('/api/v0/health', { cache: 'no-store' });
       if (r.ok) {
-        msg.textContent = 'back online ✓';
+        msg.textContent = 'back online';
         msg.className = 'msg ok';
         btn.disabled = false;
         return;
@@ -385,7 +385,7 @@ $('bundleFile').addEventListener('change', async () => {
   try {
     const valid = await looksLikeBundle(file);
     if (valid) {
-      msg.textContent = `${file.name} (${sizeStr}) — MJBUNDL1 header valid ✓`;
+      msg.textContent = `${file.name} (${sizeStr}) — MJBUNDL1 header valid`;
       msg.className = 'msg ok';
     } else {
       msg.textContent = `"${file.name}" (${sizeStr}) doesn't start with the MJBUNDL1 bundle header -- build one with pack_firmware_bundle.py`;
@@ -432,7 +432,7 @@ async function uploadBundle() {
         const d = JSON.parse(xhr.responseText);
         detail = `applied: ${(d.applied || []).join(', ')}`;
       } catch (e) {}
-      msg.textContent = `${detail} ✓ — waiting for device to come back online…`;
+      msg.textContent = `${detail} — waiting for device to come back online…`;
       msg.className = 'msg pending';
       pollForReboot(msg, btn);
     } else {

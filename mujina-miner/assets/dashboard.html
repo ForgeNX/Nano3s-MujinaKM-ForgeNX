@@ -69,7 +69,8 @@
       text-transform: uppercase; margin-bottom: 16px; border-radius: 4px;
       box-shadow: 0 0 14px rgba(255,46,151,.25);
     }
-    .alert-banner.show { display: flex; align-items: center; justify-content: space-between; }
+    .alert-banner::before { content: "!"; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 10px; border: 1px solid var(--mag); border-radius: 50%; font-weight: 700; color: var(--mag); }
+    .alert-banner.show { display: flex; align-items: center; justify-content: flex-start; }
     
     .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
     .card {
@@ -1138,12 +1139,12 @@
 
   <!-- Alert Banner for Thermal & Hardware Warnings -->
   <div class="alert-banner" id="alertBanner">
-    <span id="alertText">⚠️ Thermal Warning: ASIC temperature elevated</span>
+    <span id="alertText">Thermal warning: ASIC temperature elevated</span>
   </div>
 
   <div class="modal menusheet" id="menu-power">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Power</h2>
   <!-- Power Controls -->
   <div class="sec">Power Controls<span class="sec-sub">Idle the chain, restart the miner or reboot the device</span></div>
@@ -1190,7 +1191,7 @@
 
   <div class="modal menusheet" id="menu-tuning">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Tuning</h2>
       <div class="boardtabs" id="tuneBoardTabs" style="display:none;margin:10px 0 14px 0"></div>
       <div class="note" id="powerLine" style="display:none"></div>
@@ -1296,7 +1297,7 @@
 
   <div class="modal menusheet" id="menu-fan">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Fan</h2>
       <div class="boardtabs" id="fanBoardTabs" style="display:none;margin:10px 0 14px 0"></div>
   <div id="fanSection" style="display:none">
@@ -1326,7 +1327,7 @@
 
   <div class="modal menusheet" id="menu-curve">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Fan Curve</h2>
   <div id="curveSection" style="display:none">
   <!-- Fan Curve -->
@@ -1351,7 +1352,7 @@
 
   <div class="modal menusheet" id="menu-pool">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Pool</h2>
   <div class="sec" id="pool">Pool 1<span class="sec-sub" id="poolApplyNote">saved immediately · <a href="/pool">all pools</a></span></div>
   <div class="card" id="poolCard" style="max-width:560px">
@@ -1379,7 +1380,7 @@
 
   <div class="modal menusheet" id="menu-display">
     <div class="sheet">
-      <button type="button" class="btn sheetclose" data-close="1">&#10005; Close</button>
+      <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Display</h2>
       <div class="sec">Theme<span class="sec-sub">synced with unit LCD</span></div>
       <div class="card" style="max-width:560px">
@@ -2233,7 +2234,7 @@ function checkAlerts(d) {
   if (dc && dc.state === 'gave_up') alerts.push('Chip ' + (dc.gave_up_chips || []).map(c => '#' + c).join(', ') + ' not responding, automatic recovery stopped: reboot needed (see Info)');
   else if (dc && dc.state === 'recovering') alerts.push('Dead chip: ' + (dc.last_action || 'recovery') + ' ran, checking chips');
   else if (dc && dc.state === 'watching') alerts.push('Chip ' + (dc.dead_chips || []).map(c => '#' + c.chip).join(', ') + ' not responding');
-  if (alerts.length) { banner.classList.add('show'); text.textContent = '⚠️ ' + alerts.join(' · '); }
+  if (alerts.length) { banner.classList.add('show'); text.textContent = alerts.join(' · '); }
   else banner.classList.remove('show');
 }
 
@@ -2557,7 +2558,7 @@ async function applyTuning() {
   lockWrites();
   try {
     await sendJson('PATCH', caps.manual_tuning, body);
-    setMsg('tuneMsg', 'applied: ' + label + ' ✓', true);
+    setMsg('tuneMsg', 'applied: ' + label + '', true);
   } catch (e) { setMsg('tuneMsg', 'tuning failed (' + e.message + ')'); }
 }
 
@@ -2578,7 +2579,7 @@ async function applyFan() {
   lockWrites();
   try {
     await sendJson('PATCH', boardUrl('fan', name), body);
-    setMsg('fanMsg', mode === 'manual' ? 'applied: manual duty ' + duty + '% ✓' : 'applied: auto ✓', true);
+    setMsg('fanMsg', mode === 'manual' ? 'applied: manual duty ' + duty + '%' : 'applied: auto', true);
   } catch (e) { setMsg('fanMsg', 'fan command failed (' + e.message + ')'); }
 }
 
@@ -2656,7 +2657,7 @@ async function applyCurve() {
     const d = await r.json();
     if (d.points) CURVE_POINTS = d.points;
     renderCurveRows(); drawCurvePreview();
-    setMsg('curveMsg', 'saved ✓ (' + CURVE_POINTS.length + ' points)', true);
+    setMsg('curveMsg', 'saved (' + CURVE_POINTS.length + ' points)', true);
   } catch (e) { setMsg('curveMsg', 'save failed (' + e.message + ')'); }
 }
 
@@ -2672,7 +2673,7 @@ async function togglePause() {
   lockWrites();
   try {
     await sendJson('PATCH', boardUrl('pause', name), { paused: want });
-    setMsg('powerMsg', want ? 'paused ✓ — chain idle, takes ~5-10s to fully settle' : 'resuming ✓ — hashrate recovers over ~15-30s', true);
+    setMsg('powerMsg', want ? 'paused — chain idle, takes ~5-10s to fully settle' : 'resuming — hashrate recovers over ~15-30s', true);
   } catch (e) { setMsg('powerMsg', (want ? 'pause' : 'resume') + ' failed (' + e.message + ')'); }
   pauseBusy = false;
 }
@@ -2817,7 +2818,7 @@ async function applyPsuProfile() {
   try {
     await sendJson('PATCH', '/api/v0/boards/' + encodeURIComponent(name) + '/psu', body);
     const label = NANO3S_PSU_PRESETS.find(p => p[0] === mode)[1].replace('declared W', (body.declared_w || '') + ' W');
-    setMsg('psuMsg', 'Power input saved ✓ (' + label + ')', true);
+    setMsg('psuMsg', 'Power input saved (' + label + ')', true);
     setTimeout(loadPsuConfig, 1500);
     if (typeof pollOwnerTune === 'function') setTimeout(pollOwnerTune, 1500);
   } catch (e) {
@@ -2855,7 +2856,7 @@ async function savePool() {
     let tail = ' — restart the miner to apply';
     if (how === 'live') tail = ' — applied live';
     else if (how === 'reboot') tail = ' — reboot the device to apply (mining stops for a couple of minutes)';
-    setMsg('poolMsg', 'saved ✓' + tail, true);
+    setMsg('poolMsg', 'saved' + tail, true);
     const canApply = (how === 'reboot' && dev.can_reboot) || (how === 'restart' && dev.can_restart_miner);
     const pr = $('poolReboot');
     pr.disabled = false;

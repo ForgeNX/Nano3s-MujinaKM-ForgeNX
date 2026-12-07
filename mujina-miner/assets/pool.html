@@ -563,7 +563,7 @@ async function savePools() {
       $('poolMsg').className = 'msg err';
       return;
     }
-    $('poolMsg').textContent = 'saved ✓ — applied, no reboot';
+    $('poolMsg').textContent = 'saved — applied, no reboot';
     $('poolMsg').className = 'msg ok';
     editing = false;
     pools.forEach(p => { p.password = ''; });
