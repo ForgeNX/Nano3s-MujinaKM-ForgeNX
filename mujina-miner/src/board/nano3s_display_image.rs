@@ -37,7 +37,7 @@ pub const OVERLAY_CONF_PATH: &str = "/data/userconfig/display_overlay.conf";
 
 /// Space kept free on /data for the next OTA on top of the image: the
 /// largest bundle we ship plus the 2 MiB upload margin, plus 512 KiB spare.
-/// The .14 build with PSU 240 W and custom image is 23,906,520 B.
+/// The v5.2.0-ixcanaan.14-rc2 bundle is 23,906,520 B.
 pub const OTA_BUNDLE_RESERVE_BYTES: u64 = 23_906_520;
 pub const OTA_UPLOAD_MARGIN_BYTES: u64 = 2 * 1024 * 1024;
 pub const OTA_SPARE_BYTES: u64 = 512 * 1024;

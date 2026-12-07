@@ -1,5 +1,23 @@
 # Changelog
 
+## v5.2.0-ixcanaan.14-rc2 (Unreleased, Avalon Nano 3S)
+- **ipc6.log size cap**: rtos_core no longer relies on ftruncate, which
+  reports success on /sharefs without shrinking the log. When the log
+  passes 2 MiB it now opens a fresh file, renames it over
+  /sharefs/ipc6.log and points the log stream at it with dup2().
+- **PSU declared rating up to 240 W**: Aftermarket USB-C and Direct DC
+  accept 40-240 W. Cap floor(0.93 x W) and trip floor(0.98 x W) are
+  clamped to the 160 W hard ceiling and, on USB-C, to the PD contract
+  read from the bus voltage minus 3 W (137 W on the 28 V / 140 W
+  contract). The PSU status gains `limit_note`, shown in the dashboard
+  and tuning page when the declared rating is above the effective limits.
+- **Custom display image**: PUT/DELETE `/api/v0/display/image` store an
+  MJIMG001 container (240x240 RGB565, at most 120 KiB) in
+  /data/userconfig/display/. The dashboard converts a PNG or JPEG in the
+  browser and previews it. A `custom` page joins the button cycle when an
+  image is stored, with an optional hashrate overlay (text, ring or
+  strip). Uploads are refused if they would eat into the OTA headroom.
+
 ## v5.2.0-ixcanaan.14-rc1 (Unreleased, Avalon Nano 3S)
 - **Whole-chain stall recovery**: on .12 the chain stopped mining for
   15 h. rtos_core's STATUS slowed from one per 15 s to about one per
