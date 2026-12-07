@@ -2708,7 +2708,7 @@ fn restore_display_page() {
 fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
-        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "plasma" | "pizza" | "wifi-setup" | "doom"
+        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "plasma" | "pizza" | "wifi-setup" | "doom" | "custom"
     )
 }
 
@@ -2768,6 +2768,8 @@ pub(crate) fn write_display_command(
     Ok(crate::api_client::types::DisplayState {
         theme: current.as_str().to_string(),
         page: if active_page.is_empty() { "mujina-logo".to_string() } else { active_page },
+        custom: Some(crate::board::nano3s_display_image::info()),
+        overlay: Some(crate::board::nano3s_display_image::Overlay::load()),
     })
 }
 
@@ -2780,6 +2782,8 @@ pub(crate) fn get_display_state() -> crate::api_client::types::DisplayState {
     crate::api_client::types::DisplayState {
         theme: current.as_str().to_string(),
         page: if active_page.is_empty() { "mujina-logo".to_string() } else { active_page },
+        custom: Some(crate::board::nano3s_display_image::info()),
+        overlay: Some(crate::board::nano3s_display_image::Overlay::load()),
     }
 }
 

@@ -1778,6 +1778,297 @@ static void refresh_plasma(int init) {
 }
 
 
+
+/* ── Custom image page (MJIMG001) with optional hashrate overlay ───────── */
+
+#include <sys/stat.h>
+
+#define CUSTOM_IMAGE_FILE "/data/userconfig/display/custom.mjimg"
+#define CUSTOM_OVERLAY_FILE "/data/userconfig/display_overlay.conf"
+#define MJIMG_HEADER_LEN 22
+#define MJIMG_MAX_CONTAINER (120 * 1024)
+
+static uint16_t custom_img[HOR_RES * VER_RES];   /* decoded image */
+static uint16_t custom_frame[HOR_RES * VER_RES]; /* image + overlay, blitted */
+static int custom_loaded = 0;
+static time_t custom_mtime = 0;
+static off_t custom_size = 0;
+static time_t overlay_mtime = 0;
+
+typedef struct {
+    int mode;      /* 0 off, 1 text, 2 ring, 3 strip */
+    int position;  /* 0 top, 1 center, 2 bottom */
+    int color;     /* 0 white, 1 black, 2 auto */
+    int scrim;     /* 0, 40, 70 percent */
+    int show_power;
+    int show_temp;
+} custom_overlay_t;
+
+static custom_overlay_t custom_overlay = {0, 2, 2, 40, 0, 0};
+
+static uint32_t mjimg_le32(const uint8_t *b) {
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+static uint16_t mjimg_le16(const uint8_t *b) {
+    return (uint16_t)(b[0] | (b[1] << 8));
+}
+
+
+/* CRC-32/ISO-HDLC (IEEE), same as zlib crc32. */
+static uint32_t mjimg_crc32(const void *data, size_t len) {
+    static uint32_t table[256];
+    static int have_table = 0;
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t c = 0xffffffffu;
+    size_t i;
+    if (!have_table) {
+        uint32_t n, k, e;
+        for (n = 0; n < 256; n++) {
+            e = n;
+            for (k = 0; k < 8; k++) e = (e & 1) ? (0xedb88320u ^ (e >> 1)) : (e >> 1);
+            table[n] = e;
+        }
+        have_table = 1;
+    }
+    for (i = 0; i < len; i++) c = table[(c ^ p[i]) & 0xff] ^ (c >> 8);
+    return c ^ 0xffffffffu;
+}
+
+/* Loads and validates the container into custom_img. Returns 1 on success. */
+static int custom_load_image(void) {
+    FILE *f = fopen(CUSTOM_IMAGE_FILE, "rb");
+    uint8_t *buf;
+    long n;
+    if (!f) return 0;
+    buf = malloc(MJIMG_MAX_CONTAINER + 1);
+    if (!buf) { fclose(f); return 0; }
+    n = (long)fread(buf, 1, MJIMG_MAX_CONTAINER + 1, f);
+    fclose(f);
+    if (n < MJIMG_HEADER_LEN || n > MJIMG_MAX_CONTAINER) { free(buf); return 0; }
+    if (memcmp(buf, "MJIMG001", 8) != 0) { free(buf); return 0; }
+    if (mjimg_le16(buf + 8) != HOR_RES || mjimg_le16(buf + 10) != VER_RES) { free(buf); return 0; }
+    {
+        uint16_t format = mjimg_le16(buf + 12);
+        uint32_t plen = mjimg_le32(buf + 14);
+        uint32_t crc = mjimg_le32(buf + 18);
+        const uint8_t *payload = buf + MJIMG_HEADER_LEN;
+        if ((long)plen != n - MJIMG_HEADER_LEN) { free(buf); return 0; }
+        if (format == 1) {
+            if (plen != FB_BYTES) { free(buf); return 0; }
+            memcpy(custom_img, payload, FB_BYTES);
+        } else if (format == 2) {
+            unsigned int dlen = FB_BYTES;
+            /* tinflate here only has raw-deflate tinf_uncompress: skip the
+             * 2-byte zlib header (no preset dictionary) and the trailing
+             * Adler-32. */
+            if (plen < 6 || (payload[0] & 0x0f) != 8 || (payload[1] & 0x20) ||
+                tinf_uncompress(custom_img, &dlen, payload + 2, plen - 6) != 0 || dlen != FB_BYTES) {
+                free(buf);
+                return 0;
+            }
+        } else {
+            free(buf);
+            return 0;
+        }
+        if (mjimg_crc32(custom_img, FB_BYTES) != crc) { free(buf); return 0; }
+    }
+    free(buf);
+    return 1;
+}
+
+static void custom_load_overlay(void) {
+    FILE *f = fopen(CUSTOM_OVERLAY_FILE, "r");
+    char line[96];
+    custom_overlay_t o = {0, 2, 2, 40, 0, 0};
+    if (!f) { custom_overlay = o; return; }
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        char *v;
+        if (!eq) continue;
+        *eq = '\0';
+        v = eq + 1;
+        v[strcspn(v, "\r\n")] = '\0';
+        if (strcmp(line, "mode") == 0) {
+            o.mode = strcmp(v, "text") == 0 ? 1 : strcmp(v, "ring") == 0 ? 2 : strcmp(v, "strip") == 0 ? 3 : 0;
+        } else if (strcmp(line, "position") == 0) {
+            o.position = strcmp(v, "top") == 0 ? 0 : strcmp(v, "center") == 0 ? 1 : 2;
+        } else if (strcmp(line, "color") == 0) {
+            o.color = strcmp(v, "white") == 0 ? 0 : strcmp(v, "black") == 0 ? 1 : 2;
+        } else if (strcmp(line, "scrim") == 0) {
+            int s = atoi(v);
+            o.scrim = (s == 0 || s == 70) ? s : 40;
+        } else if (strcmp(line, "show_power") == 0) {
+            o.show_power = strcmp(v, "on") == 0;
+        } else if (strcmp(line, "show_temp") == 0) {
+            o.show_temp = strcmp(v, "on") == 0;
+        }
+    }
+    fclose(f);
+    custom_overlay = o;
+}
+
+static uint16_t rgb565(int r, int g, int b) {
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+static void custom_darken(int x, int y, int pct) {
+    int idx;
+    uint16_t p;
+    int r, g, b;
+    if (x < 0 || y < 0 || x >= HOR_RES || y >= VER_RES) return;
+    idx = y * HOR_RES + x;
+    p = custom_frame[idx];
+    r = ((p >> 11) & 0x1f) * (100 - pct) / 100;
+    g = ((p >> 5) & 0x3f) * (100 - pct) / 100;
+    b = (p & 0x1f) * (100 - pct) / 100;
+    custom_frame[idx] = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* Half chord width of the round panel at row y, minus a margin. */
+static int custom_chord_half(int y, int margin) {
+    double dy = (double)y - 119.5;
+    double r = 114.0 - margin;
+    double v = r * r - dy * dy;
+    if (v <= 0) return 0;
+    return (int)sqrt(v);
+}
+
+/* Draws text centered at cx with a 1 px outline for legibility. */
+static void custom_draw_outlined(const ui_font_t *font, int cx, int y, const char *txt, uint16_t col, uint16_t outline) {
+    int dx, dy;
+    for (dy = -1; dy <= 1; dy++)
+        for (dx = -1; dx <= 1; dx++)
+            if (dx || dy) draw_text_centered(font, cx + dx, y + dy, txt, outline);
+    draw_text_centered(font, cx, y, txt, col);
+}
+
+static int custom_auto_is_light(int y0, int y1) {
+    long sum = 0, cnt = 0;
+    int x, y;
+    for (y = y0; y < y1 && y < VER_RES; y++) {
+        for (x = 30; x < 210; x++) {
+            uint16_t p = custom_frame[y * HOR_RES + x];
+            int r = ((p >> 11) & 0x1f) << 3, g = ((p >> 5) & 0x3f) << 2, b = (p & 0x1f) << 3;
+            sum += (r * 299 + g * 587 + b * 114) / 1000;
+            cnt++;
+        }
+    }
+    return cnt > 0 && sum / cnt > 140;
+}
+
+static void custom_draw_ring(double frac, uint16_t col) {
+    const double r_out = 114.0, r_in = 108.0;
+    const double start = -M_PI / 2.0; /* 12 o'clock */
+    int x, y;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    for (y = 0; y < VER_RES; y++) {
+        for (x = 0; x < HOR_RES; x++) {
+            double dx = x - 119.5, dy = y - 119.5;
+            double rr = sqrt(dx * dx + dy * dy);
+            double a, rel;
+            if (rr < r_in || rr > r_out) continue;
+            a = atan2(dy, dx);
+            rel = a - start;
+            while (rel < 0) rel += 2 * M_PI;
+            while (rel >= 2 * M_PI) rel -= 2 * M_PI;
+            if (rel <= frac * 2 * M_PI) custom_frame[y * HOR_RES + x] = col;
+        }
+    }
+}
+
+static void refresh_custom(int force) {
+    struct stat st;
+    int changed = force;
+    double ghs = 0, watts = 0, temp = 0;
+    if (stat(CUSTOM_IMAGE_FILE, &st) == 0) {
+        if (!custom_loaded || st.st_mtime != custom_mtime || st.st_size != custom_size) {
+            custom_loaded = custom_load_image();
+            custom_mtime = st.st_mtime;
+            custom_size = st.st_size;
+            changed = 1;
+        }
+    } else if (custom_loaded || custom_mtime != 0) {
+        custom_loaded = 0;
+        custom_mtime = 0;
+        changed = 1;
+    }
+    if (stat(CUSTOM_OVERLAY_FILE, &st) == 0) {
+        if (st.st_mtime != overlay_mtime) {
+            custom_load_overlay();
+            overlay_mtime = st.st_mtime;
+            changed = 1;
+        }
+    }
+    (void)changed;
+
+    if (!custom_loaded) {
+        /* No image or a bad file: show the default logo, never crash. */
+        refresh_splash_themed(read_ui_theme(), now_ms());
+        return;
+    }
+    memcpy(custom_frame, custom_img, sizeof(custom_frame));
+
+    if (custom_overlay.mode != 0 && read_kv_file(NANO3S_LIVE_FILE)) {
+        char buf[64];
+        uint16_t col, outline;
+        kv_f64("hashrate_ghs", &ghs);
+        kv_f64("power_w", &watts);
+        kv_f64("temp_max", &temp);
+        if (custom_overlay.mode == 2) {
+            /* Ring: hashrate against a 6.5 TH/s reference is not known here;
+             * use the tuner's target if the live file carries one. */
+            double target = 0;
+            double frac;
+            kv_f64("hashrate_target_ghs", &target);
+            if (target <= 0) target = 6500.0;
+            frac = ghs / target;
+            custom_draw_ring(frac, rgb565(0xF7, 0x93, 0x1A));
+            snprintf(buf, sizeof(buf), "%.2f TH/s", ghs / 1000.0);
+            custom_draw_outlined(&font_bahn_22, 120, 108, buf, rgb565(255, 255, 255), rgb565(0, 0, 0));
+        } else {
+            int y;
+            const ui_font_t *font = custom_overlay.mode == 3 ? &font_bahn_13 : &font_bahn_22;
+            if (custom_overlay.mode == 3) {
+                char tmp[64];
+                snprintf(buf, sizeof(buf), "%.1f TH/s", ghs / 1000.0);
+                if (custom_overlay.show_power) {
+                    snprintf(tmp, sizeof(tmp), "  %.0f W", watts);
+                    strncat(buf, tmp, sizeof(buf) - strlen(buf) - 1);
+                }
+                if (custom_overlay.show_temp) {
+                    snprintf(tmp, sizeof(tmp), "  %.0f C", temp);
+                    strncat(buf, tmp, sizeof(buf) - strlen(buf) - 1);
+                }
+                y = 196;
+            } else {
+                snprintf(buf, sizeof(buf), "%.2f TH/s", ghs / 1000.0);
+                y = custom_overlay.position == 0 ? 28 : custom_overlay.position == 1 ? 108 : 184;
+            }
+            if (custom_overlay.scrim > 0) {
+                int yy, xx;
+                int half = custom_chord_half(y + 12, 4);
+                for (yy = y - 4; yy < y + 30; yy++)
+                    for (xx = 120 - half; xx <= 120 + half; xx++)
+                        custom_darken(xx, yy, custom_overlay.scrim);
+            }
+            if (custom_overlay.color == 1) { col = rgb565(0, 0, 0); outline = rgb565(255, 255, 255); }
+            else if (custom_overlay.color == 0) { col = rgb565(255, 255, 255); outline = rgb565(0, 0, 0); }
+            else if (custom_auto_is_light(y - 4, y + 30)) { col = rgb565(0, 0, 0); outline = rgb565(255, 255, 255); }
+            else { col = rgb565(255, 255, 255); outline = rgb565(0, 0, 0); }
+            custom_draw_outlined(font, 120, y, buf, col, outline);
+            if (custom_overlay.mode == 1 && (custom_overlay.show_power || custom_overlay.show_temp)) {
+                char sub[48] = "";
+                char tmp[24];
+                if (custom_overlay.show_power) { snprintf(tmp, sizeof(tmp), "%.0f W", watts); strcat(sub, tmp); }
+                if (custom_overlay.show_temp) { snprintf(tmp, sizeof(tmp), "%s%.0f C", sub[0] ? "  " : "", temp); strcat(sub, tmp); }
+                custom_draw_outlined(&font_bahn_13, 120, y + 28, sub, col, outline);
+            }
+        }
+    }
+    blit_ui_fb(custom_frame);
+}
+
 /* ── Page-file polling & Theme Sync Event Loop ────────────────────────── */
 
 typedef enum {
@@ -1789,7 +2080,8 @@ typedef enum {
     PG_PIZZA,
     PG_PLASMA,
     PG_DOOM,
-    PG_WIFI_SETUP
+    PG_WIFI_SETUP,
+    PG_CUSTOM
 } page_t;
 
 static page_t parse_page(const char *s) {
@@ -1805,6 +2097,7 @@ static page_t parse_page(const char *s) {
     if (strcmp(s, "plasma") == 0) return PG_PLASMA;
     if (strcmp(s, "wifi-setup") == 0) return PG_WIFI_SETUP;
     if (strcmp(s, "doom") == 0) return PG_DOOM;
+    if (strcmp(s, "custom") == 0) return PG_CUSTOM;
     /* Diagnostics (nano3s-diag) removed; unrecognized names default to Splash */
     return PG_SPLASH;
 }
@@ -1882,6 +2175,22 @@ static void run_event_loop(void) {
             last_theme = theme;
             was_lvgl = 0;
             usleep(ANIM_INTERVAL_MS * 1000); /* 25 FPS animated Parasite chronograph */
+            continue;
+        }
+
+        if (pg == PG_CUSTOM) {
+            /* Static image; re-read once a second for overlay updates. */
+            static uint32_t last_custom = 0;
+            static int custom_first = 1;
+            if (page_changed || custom_first || now - last_custom >= 1000) {
+                refresh_custom(page_changed || custom_first);
+                last_custom = now;
+                custom_first = 0;
+            }
+            strcpy(last_page, page);
+            last_theme = theme;
+            was_lvgl = 0;
+            usleep(POLL_INTERVAL_MS * 1000);
             continue;
         }
 

@@ -72,6 +72,7 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(patch_board_pause))
         .routes(routes!(get_board_led, patch_board_led))
         .routes(routes!(get_display, patch_display))
+        .routes(routes!(put_display_image, delete_display_image))
         .routes(routes!(post_reboot))
         .routes(routes!(get_pool, patch_pool))
         .routes(routes!(get_pools, put_pools))
@@ -2628,6 +2629,69 @@ fn save_error(e: std::io::Error) -> (StatusCode, String) {
     (status, e.to_string())
 }
 
+/// Upload a custom display image (MJIMG001 container, 240x240 RGB565,
+/// at most 120 KiB). Replaces the stored image.
+#[utoipa::path(
+    put,
+    path = "/display/image",
+    tag = "miner",
+    request_body(content = Vec<u8>, description = "MJIMG001 container", content_type = "application/octet-stream"),
+    responses(
+        (status = OK, description = "Image stored", body = DisplayState),
+        (status = BAD_REQUEST, description = "Not a valid MJIMG001 container"),
+        (status = TOO_MANY_REQUESTS, description = "Upload rate limit (one per 5 s)"),
+        (status = INSUFFICIENT_STORAGE, description = "Storing it would eat into the OTA headroom"),
+        (status = NOT_IMPLEMENTED, description = "Display controller unavailable in this build"),
+    ),
+)]
+async fn put_display_image(body: Bytes) -> Result<Json<DisplayState>, (StatusCode, String)> {
+    #[cfg(feature = "nano3s")]
+    {
+        use crate::board::nano3s_display_image as img;
+        let free = free_space_bytes(FsPath::new("/data"));
+        match img::store(&body, free) {
+            Ok(_) => Ok(Json(crate::board::nano3s::get_display_state())),
+            Err(e) => {
+                let status = match e {
+                    img::ImageError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+                    img::ImageError::NoSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
+                    img::ImageError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                Err((status, e.to_string()))
+            }
+        }
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        let _ = body;
+        Err((StatusCode::NOT_IMPLEMENTED, "display image upload unavailable".into()))
+    }
+}
+
+/// Delete the custom display image. If the `custom` page is showing, the
+/// panel falls back to mujina-logo.
+#[utoipa::path(
+    delete,
+    path = "/display/image",
+    tag = "miner",
+    responses(
+        (status = OK, description = "Image deleted (or none stored)", body = DisplayState),
+        (status = NOT_IMPLEMENTED, description = "Display controller unavailable in this build"),
+    ),
+)]
+async fn delete_display_image() -> Result<Json<DisplayState>, (StatusCode, String)> {
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s_display_image::delete().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        Ok(Json(crate::board::nano3s::get_display_state()))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err((StatusCode::NOT_IMPLEMENTED, "display image upload unavailable".into()))
+    }
+}
+
 /// Return the current LCD visual theme and page state.
 #[utoipa::path(
     get,
@@ -2667,6 +2731,16 @@ async fn patch_display(
 ) -> Result<Json<DisplayState>, StatusCode> {
     #[cfg(feature = "nano3s")]
     {
+        if let Some(o) = &req.overlay {
+            o.validate().map_err(|msg| {
+                eprintln!("[api/display] bad overlay: {msg}");
+                StatusCode::BAD_REQUEST
+            })?;
+            o.save().map_err(|e| {
+                eprintln!("[api/display] overlay save failed: {e}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+        }
         crate::board::nano3s::write_display_command(req.theme, req.page)
             .map(Json)
             .map_err(|e| match e {

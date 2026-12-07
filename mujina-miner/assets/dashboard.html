@@ -1394,6 +1394,45 @@
           </select>
         </div>
       </div>
+
+      <div class="sec" style="margin-top:16px">Custom Image<span class="sec-sub">240x240 round panel, MJIMG001</span></div>
+      <div class="card" id="customImageCard" style="max-width:560px">
+        <div class="row" style="align-items:flex-start;gap:18px">
+          <div style="text-align:center">
+            <canvas id="customPreview" width="240" height="240" style="width:240px;height:240px;border-radius:50%;background:#000;border:1px solid var(--line)"></canvas>
+            <div style="font-size:11px;color:var(--dim);margin-top:6px">Preview (round bezel)</div>
+          </div>
+          <div style="flex:1;min-width:200px">
+            <div class="row"><label for="customFile">Image file (PNG or JPEG)</label></div>
+            <input type="file" id="customFile" accept="image/png,image/jpeg" style="margin:6px 0 10px;max-width:100%">
+            <div class="row"><label for="customZoom">Zoom</label><input type="range" id="customZoom" min="1" max="4" step="0.01" value="1"></div>
+            <div class="row"><label for="customPanX">Pan left/right</label><input type="range" id="customPanX" min="-120" max="120" step="1" value="0"></div>
+            <div class="row"><label for="customPanY">Pan up/down</label><input type="range" id="customPanY" min="-120" max="120" step="1" value="0"></div>
+            <div class="row"><label for="customCompress">Compress (zlib)</label><input type="checkbox" id="customCompress" checked></div>
+            <div id="customSize" style="font-size:12px;color:var(--dim);margin:6px 0">No image selected.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+              <button class="btn pri" id="customUploadBtn" type="button" disabled>Upload to display</button>
+              <button class="btn" id="customDeleteBtn" type="button">Delete stored image</button>
+              <button class="btn" id="customShowBtn" type="button">Show image page</button>
+            </div>
+          </div>
+        </div>
+        <div class="sec" style="margin-top:14px">Hashrate Overlay</div>
+        <div class="row"><label for="ovMode">Style</label>
+          <select id="ovMode"><option value="off">Off</option><option value="text">Text</option><option value="ring">Ring</option><option value="strip">Strip</option></select></div>
+        <div class="row"><label for="ovPos">Text position</label>
+          <select id="ovPos"><option value="top">Top</option><option value="center">Center</option><option value="bottom" selected>Bottom</option></select></div>
+        <div class="row"><label for="ovColor">Text color</label>
+          <select id="ovColor"><option value="auto" selected>Auto contrast</option><option value="white">White</option><option value="black">Black</option></select></div>
+        <div class="row"><label for="ovScrim">Scrim behind text</label>
+          <select id="ovScrim"><option value="0">None</option><option value="40" selected>40%</option><option value="70">70%</option></select></div>
+        <div class="row"><label for="ovPower">Include power (W)</label><input type="checkbox" id="ovPower"></div>
+        <div class="row"><label for="ovTemp">Include chip temp (C)</label><input type="checkbox" id="ovTemp"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+          <button class="btn pri" id="ovSaveBtn" type="button">Save overlay</button>
+        </div>
+        <div id="customMsg" class="msg" style="margin-top:8px"></div>
+      </div>
     </div>
   </div>
 
@@ -3258,6 +3297,192 @@ async function loadDisplayTheme() {
 }
 loadDisplayTheme();
 setInterval(loadDisplayTheme, 8000);
+
+/* ── Custom display image (MJIMG001) ─────────────────────────────────── */
+const CUSTOM = { img: null, container: null };
+const MJIMG_FRAME_BYTES = 240 * 240 * 2;
+const MJIMG_MAX_BYTES = 120 * 1024;
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; } return t; })();
+function crc32(bytes) { let c = 0xFFFFFFFF; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function rgb565Frame(imageData) {
+  const d = imageData.data, out = new Uint8Array(MJIMG_FRAME_BYTES);
+  for (let i = 0, o = 0; i < d.length; i += 4, o += 2) {
+    const v = ((d[i] >> 3) << 11) | ((d[i + 1] >> 2) << 5) | (d[i + 2] >> 3);
+    out[o] = v & 0xFF; out[o + 1] = v >> 8;
+  }
+  return out;
+}
+async function zlibDeflate(bytes) {
+  if (typeof CompressionStream === 'undefined') return null;
+  const cs = new CompressionStream('deflate');
+  const stream = new Blob([bytes]).stream().pipeThrough(cs);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function mjimgPack(payload, format, crc) {
+  const out = new Uint8Array(22 + payload.length);
+  out.set([0x4D, 0x4A, 0x49, 0x4D, 0x47, 0x30, 0x30, 0x31], 0);
+  const dv = new DataView(out.buffer);
+  dv.setUint16(8, 240, true); dv.setUint16(10, 240, true); dv.setUint16(12, format, true);
+  dv.setUint32(14, payload.length, true); dv.setUint32(18, crc >>> 0, true);
+  out.set(payload, 22);
+  return out;
+}
+/* Live numbers for the overlay preview: hashrate from /data (fleet),
+ * power and chip temp from /nano3s-detail. '--' until they arrive. */
+function liveOverlayNumbers() {
+  const out = { ths: null, w: null, t: null };
+  const d = (typeof LAST !== 'undefined') ? LAST : null;
+  if (d) {
+    const f = d.fleet && d.fleet.hashrate_ths != null ? d.fleet.hashrate_ths : null;
+    const b = Array.isArray(d.boards) && d.boards[0] && d.boards[0].hashrate_ths != null ? d.boards[0].hashrate_ths : null;
+    out.ths = f != null ? Number(f) : (b != null ? Number(b) : null);
+  }
+  const n = (typeof DETAIL_CACHE !== "undefined") ? DETAIL_CACHE : null;
+  if (n) {
+    if (n.ina_power_w != null) out.w = Number(n.ina_power_w);
+    if (n.temp_max != null) out.t = Number(n.temp_max);
+  }
+  return out;
+}
+function overlayFromUI() {
+  return { mode: $('ovMode').value, position: $('ovPos').value, color: $('ovColor').value,
+    scrim: parseInt($('ovScrim').value, 10), show_power: $('ovPower').checked, show_temp: $('ovTemp').checked };
+}
+function drawCustomPreview() {
+  const cv = $('customPreview'); if (!cv) return;
+  const ctx = cv.getContext('2d');
+  ctx.save();
+  ctx.clearRect(0, 0, 240, 240);
+  ctx.beginPath(); ctx.arc(120, 120, 120, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 240, 240);
+  if (CUSTOM.img) {
+    const zoom = parseFloat($('customZoom').value);
+    const px = parseFloat($('customPanX').value), py = parseFloat($('customPanY').value);
+    const scale = Math.max(240 / CUSTOM.img.width, 240 / CUSTOM.img.height) * zoom;
+    const w = CUSTOM.img.width * scale, h = CUSTOM.img.height * scale;
+    ctx.drawImage(CUSTOM.img, (240 - w) / 2 + px, (240 - h) / 2 + py, w, h);
+  }
+  const ov = overlayFromUI();
+  const live = liveOverlayNumbers();
+  const hr = live.ths != null ? live.ths.toFixed(2) : '--';
+  if (ov.mode !== 'off') {
+    ctx.font = ov.mode === 'strip' ? '600 15px sans-serif' : '700 22px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    let text = hr + ' TH/s';
+    if (ov.mode === 'strip') {
+      if (ov.show_power) text += '  ' + (live.w != null ? Math.round(live.w) + ' W' : '-- W');
+      if (ov.show_temp) text += '  ' + (live.t != null ? Math.round(live.t) + ' C' : '-- C');
+    }
+    let y = ov.mode === 'strip' ? 204 : (ov.position === 'top' ? 40 : ov.position === 'center' ? 120 : 196);
+    if (ov.mode === 'ring') {
+      ctx.beginPath(); ctx.arc(120, 120, 111, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * 0.72);
+      ctx.strokeStyle = '#F7931A'; ctx.lineWidth = 6; ctx.stroke();
+      y = 120;
+    }
+    if (ov.scrim > 0 && ov.mode !== 'ring') {
+      const w = ctx.measureText(text).width + 20;
+      ctx.fillStyle = 'rgba(0,0,0,' + (ov.scrim / 100) + ')';
+      ctx.fillRect(120 - w / 2, y - 16, w, 32);
+    }
+    let col = ov.color === 'black' ? '#000' : '#fff';
+    ctx.lineWidth = 3; ctx.strokeStyle = col === '#000' ? '#fff' : '#000';
+    ctx.strokeText(text, 120, y);
+    ctx.fillStyle = col; ctx.fillText(text, 120, y);
+  }
+  /* bezel mask */
+  ctx.restore();
+  ctx.beginPath(); ctx.rect(0, 0, 240, 240); ctx.arc(120, 120, 117, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill();
+  buildCustomContainer();
+}
+async function buildCustomContainer() {
+  if (!CUSTOM.img) { CUSTOM.container = null; $('customUploadBtn').disabled = true; return; }
+  const off = document.createElement('canvas'); off.width = 240; off.height = 240;
+  const octx = off.getContext('2d');
+  const zoom = parseFloat($('customZoom').value);
+  const px = parseFloat($('customPanX').value), py = parseFloat($('customPanY').value);
+  const scale = Math.max(240 / CUSTOM.img.width, 240 / CUSTOM.img.height) * zoom;
+  const w = CUSTOM.img.width * scale, h = CUSTOM.img.height * scale;
+  octx.fillStyle = '#000'; octx.fillRect(0, 0, 240, 240);
+  octx.drawImage(CUSTOM.img, (240 - w) / 2 + px, (240 - h) / 2 + py, w, h);
+  const frame = rgb565Frame(octx.getImageData(0, 0, 240, 240));
+  const crc = crc32(frame);
+  let payload = frame, format = 1;
+  if ($('customCompress').checked) {
+    const z = await zlibDeflate(frame);
+    if (z && z.length < frame.length) { payload = z; format = 2; }
+  }
+  CUSTOM.container = mjimgPack(payload, format, crc);
+  const n = CUSTOM.container.length;
+  const ok = n <= MJIMG_MAX_BYTES;
+  $('customSize').textContent = 'Container ' + (n / 1024).toFixed(1) + ' KiB (' + (format === 2 ? 'zlib' : 'raw') + '), limit 120 KiB' + (ok ? '' : ' - too large');
+  $('customUploadBtn').disabled = !ok;
+}
+function customMsg(t, ok) { const m = $('customMsg'); if (m) { m.textContent = t; m.style.color = ok ? 'var(--green,#3ddc84)' : 'var(--amber,#ffaa00)'; } }
+function initCustomImage() {
+  if (!$('customFile')) return;
+  $('customFile').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    if (!/^image\/(png|jpeg)$/.test(f.type)) { customMsg('Choose a PNG or JPEG file.', false); return; }
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => { CUSTOM.img = im; URL.revokeObjectURL(url); drawCustomPreview(); };
+    im.onerror = () => { customMsg('Could not read that image.', false); URL.revokeObjectURL(url); };
+    im.src = url;
+  });
+  ['customZoom', 'customPanX', 'customPanY', 'customCompress', 'ovMode', 'ovPos', 'ovColor', 'ovScrim', 'ovPower', 'ovTemp']
+    .forEach(id => { const el = $(id); if (el) el.addEventListener('input', drawCustomPreview); });
+  $('customUploadBtn').addEventListener('click', async () => {
+    if (!CUSTOM.container) return;
+    customMsg('Uploading...', true);
+    try {
+      const r = await fetch('/api/v0/display/image', { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: CUSTOM.container });
+      const t = await r.text();
+      if (!r.ok) { customMsg('Upload failed: ' + (t || r.status), false); return; }
+      customMsg('Image stored on the unit.', true);
+      loadCustomState();
+    } catch (e) { customMsg('Upload failed: ' + e.message, false); }
+  });
+  $('customDeleteBtn').addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/v0/display/image', { method: 'DELETE' });
+      customMsg(r.ok ? 'Stored image deleted.' : 'Delete failed: ' + r.status, r.ok);
+      loadCustomState();
+    } catch (e) { customMsg('Delete failed: ' + e.message, false); }
+  });
+  $('customShowBtn').addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/v0/display', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'custom' }) });
+      customMsg(r.ok ? 'Display set to the custom image page.' : 'Failed: ' + r.status, r.ok);
+    } catch (e) { customMsg('Failed: ' + e.message, false); }
+  });
+  $('ovSaveBtn').addEventListener('click', async () => {
+    try {
+      const r = await fetch('/api/v0/display', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ overlay: overlayFromUI() }) });
+      customMsg(r.ok ? 'Overlay saved.' : 'Overlay failed: ' + r.status, r.ok);
+    } catch (e) { customMsg('Overlay failed: ' + e.message, false); }
+  });
+  drawCustomPreview();
+  loadCustomState();
+}
+async function loadCustomState() {
+  try {
+    const r = await fetch('/api/v0/display');
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.overlay) {
+      $('ovMode').value = d.overlay.mode; $('ovPos').value = d.overlay.position; $('ovColor').value = d.overlay.color;
+      $('ovScrim').value = String(d.overlay.scrim); $('ovPower').checked = !!d.overlay.show_power; $('ovTemp').checked = !!d.overlay.show_temp;
+    }
+    if (d.custom) {
+      const base = d.custom.present ? 'Stored image: ' + (d.custom.bytes / 1024).toFixed(1) + ' KiB.' : 'No image stored on the unit.';
+      $('customSize').dataset.stored = base;
+    }
+  } catch (e) {}
+}
+initCustomImage();
+
 
 loadPool();
 applySystem();

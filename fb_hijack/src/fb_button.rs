@@ -55,6 +55,12 @@ fn read_ui_theme() -> String {
     "cyberpunk".to_owned()
 }
 
+const CUSTOM_IMAGE_FILE: &str = "/data/userconfig/display/custom.mjimg";
+
+fn custom_image_present() -> bool {
+    std::fs::metadata(CUSTOM_IMAGE_FILE).map(|m| m.len() > 0).unwrap_or(false)
+}
+
 fn toggle_page() {
     let current = fs::read_to_string(PAGE_FILE).unwrap_or_else(|_| "mujina-logo".to_owned());
     let theme = read_ui_theme();
@@ -67,7 +73,15 @@ fn toggle_page() {
         // Retired pages (.12 Karpuz animation, older IX Tech logo) show
         // mujina-logo, so the next press goes on as if from there.
         "karpuz" | "ixlogo" => "nano3s",
-        "plasma" => "mujina-logo",
+        // Custom image page, only in the cycle when an image is stored.
+        "plasma" => {
+            if custom_image_present() {
+                "custom"
+            } else {
+                "mujina-logo"
+            }
+        }
+        "custom" => "mujina-logo",
         _ => "mujina-logo",
     };
     if let Err(e) = fs::write(PAGE_FILE, format!("{next}\n")) {

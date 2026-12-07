@@ -557,6 +557,14 @@ pub struct FirmwareBundleResponse {
 pub struct DisplayState {
     pub theme: String,
     pub page: String,
+    /// Custom image stored for the `custom` page.
+    #[cfg(feature = "nano3s")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<crate::board::nano3s_display_image::CustomImageInfo>,
+    /// Hashrate overlay for the `custom` page.
+    #[cfg(feature = "nano3s")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<crate::board::nano3s_display_image::Overlay>,
 }
 
 /// Request body for `PATCH /api/v0/display`.
@@ -566,6 +574,10 @@ pub struct DisplayPatchRequest {
     pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// Overlay settings for the `custom` page.
+    #[cfg(feature = "nano3s")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<crate::board::nano3s_display_image::Overlay>,
 }
 
 /// Job source telemetry.
