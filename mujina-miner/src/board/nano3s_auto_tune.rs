@@ -258,12 +258,16 @@ pub(crate) fn profile_row(rows: &[CanaanRow; 3], p: TuneProfile) -> CanaanRow {
 /// Grid steps either side of the unit's V/F line the tuner may use.
 pub(crate) const VF_WINDOW_STEPS: i32 = 4;
 
-/// `[lo, hi]` rail window at `freq_mhz` around the unit's V/F line.
+/// `[lo, hi]` rail window at `freq_mhz` around the unit's V/F line. At
+/// High clocks (pll0 >= 384 MHz) the window never starts below the 3964 mV
+/// floor FIT_POUT uses: chips dropped at 3938 mV / 390 MHz on .4, and at
+/// 396 MHz the bare V/F window reached down to about 3866 mV.
 pub(crate) fn vf_window(rows: &[CanaanRow; 3], freq_mhz: f32, offset_mv: i32) -> (i32, i32) {
     let mid = canaan::unit_vf_mv(rows, freq_mhz, offset_mv);
     let w = VF_WINDOW_STEPS * VOLT_STEP_MV;
-    let lo = (mid - w).max(NANO3S_ENVELOPE.min_voltage_mv as i32);
-    let hi = (mid + w).min(NANO3S_ENVELOPE.max_voltage_mv as i32);
+    let floor = canaan::min_rail_mv_for_pll0(freq_mhz.max(0.0) as u32);
+    let lo = (mid - w).max(NANO3S_ENVELOPE.min_voltage_mv as i32).max(floor);
+    let hi = (mid + w).min(NANO3S_ENVELOPE.max_voltage_mv as i32).max(lo);
     (snap_voltage_mv(lo as i64) as i32, snap_voltage_mv(hi as i64) as i32)
 }
 
@@ -1120,7 +1124,8 @@ impl AutoTune {
         let TuneChoice::Profile(p) = choice else { return None };
         let row = profile_row(&self.rows, p);
         let base = (row.pll_mhz as f32).clamp(self.envelope.min_freq_mhz, self.envelope.max_freq_mhz);
-        let mv = canaan::unit_vf_mv(&self.rows, base, self.vf_offset_mv());
+        let mv = canaan::unit_vf_mv(&self.rows, base, self.vf_offset_mv())
+            .max(canaan::min_rail_mv_for_pll0(base as u32));
         Some((domain_freqs(base), mv))
     }
 
@@ -1529,6 +1534,25 @@ mod tests {
             assert!(lo <= hi && lo != 3600 && hi != 3600);
             assert_eq!(snap_voltage_mv(lo as i64) as i32, lo);
         }
+    }
+
+    #[test]
+    fn tuner_window_keeps_the_high_floor() {
+        let rows = canaan::ROWS;
+        for f in [384.0, 390.0, 396.0, 420.0] {
+            let (lo, hi) = vf_window(&rows, f, 520);
+            assert!(lo >= canaan::HIGH_MIN_RAIL_MV, "{f} MHz window starts at {lo}");
+            assert!(hi >= lo);
+        }
+        // A trim at 396 MHz cannot settle below 3964 mV.
+        let (cmds, _) = constrain_to_vf(vec![AutoTuneCmd::SetVoltage(3886)], &rows, 520, 396.0, 3990);
+        assert_eq!(cmds, vec![AutoTuneCmd::SetVoltage(canaan::HIGH_MIN_RAIL_MV)]);
+        // Clock up to High from Mid raises the rail to the floor first.
+        let (cmds, _) = constrain_to_vf(vec![AutoTuneCmd::SetMode([390, 410, 430, 450])], &rows, 520, 302.0, 3834);
+        assert_eq!(cmds[0], AutoTuneCmd::SetVoltage(vf_window(&rows, 390.0, 520).0));
+        assert!(vf_window(&rows, 390.0, 520).0 >= canaan::HIGH_MIN_RAIL_MV);
+        // Mid keeps its own window.
+        assert!(vf_window(&rows, 302.0, 520).0 < canaan::HIGH_MIN_RAIL_MV);
     }
 
     #[test]

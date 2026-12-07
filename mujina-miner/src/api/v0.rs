@@ -268,6 +268,43 @@ fn gate_power_input(rail_mv: Option<u32>, base_mhz: Option<u32>, power_w: Option
     }
 }
 
+/// `400 {"error":"high_floor"}`: a manual clock and rail that break the
+/// 3964 mV High floor (any chip at 384 MHz or more). Missing fields are
+/// taken from what is applied now. With a power target the rail is
+/// FIT_POUT's and starts at the floor, so only manual setpoints are checked.
+#[cfg(feature = "nano3s")]
+fn check_high_floor(req: &BoardTuningRequest) -> Result<(), Response> {
+    if req.power_target_w.is_some() || (req.pll_freq_mhz.is_none() && req.voltage_mv.is_none()) {
+        return Ok(());
+    }
+    let cur = crate::board::nano3s::get_detail_snapshot();
+    let pll0 = req
+        .pll_freq_mhz
+        .map(|f| f[0])
+        .or_else(|| cur.as_ref().map(|d| d.pll_freq_commanded[0]).filter(|&f| f > 0));
+    let rail = req
+        .voltage_mv
+        .map(|v| v as i32)
+        .or_else(|| cur.as_ref().map(|d| d.voltage_mv_commanded as i32).filter(|&v| v > 0));
+    let offsets = cur.map(|d| d.chip_offset_mhz).unwrap_or_default();
+    match (pll0, rail) {
+        (Some(p), Some(r)) => match crate::board::nano3s_canaan::high_floor_error(p, &offsets, r) {
+            Some(detail) => Err(high_floor_response(detail)),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+#[cfg(feature = "nano3s")]
+fn high_floor_response(detail: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": "high_floor", "detail": detail })),
+    )
+        .into_response()
+}
+
 #[utoipa::path(
     patch,
     path = "/boards/{name}/tuning",
@@ -278,7 +315,7 @@ fn gate_power_input(rail_mv: Option<u32>, base_mhz: Option<u32>, power_w: Option
     request_body = BoardTuningRequest,
     responses(
         (status = OK, description = "Tuning command accepted and applied"),
-        (status = BAD_REQUEST, description = "No fields set, or a value is outside the allowed range"),
+        (status = BAD_REQUEST, description = "No fields set, a value is outside the allowed range, or high_floor: a chip at 384 MHz or more on a rail below 3964 mV"),
         (status = FORBIDDEN, description = "ack_required: rail above 3990 mV, base above 432 MHz or a watt goal above the trip needs the PSU override"),
         (status = NOT_FOUND, description = "Board not found"),
         (status = NOT_IMPLEMENTED, description = "This build's board driver doesn't support live tuning"),
@@ -302,6 +339,8 @@ async fn patch_board_tuning(
 
     validate_board_tuning(&req).map_err(IntoResponse::into_response)?;
     gate_power_input(req.voltage_mv, req.pll_freq_mhz.map(|f| f[0]), req.power_target_w)?;
+    #[cfg(feature = "nano3s")]
+    check_high_floor(&req)?;
 
     #[cfg(feature = "nano3s")]
     {
@@ -362,6 +401,19 @@ async fn patch_board_chip_clocks(
         let offsets: [i16; CHIP_COUNT] =
             req.offset_mhz.try_into().map_err(|_| StatusCode::BAD_REQUEST)?;
         if !offsets.iter().all(|o| CHIP_OFFSET_RANGE_MHZ.contains(o)) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        // High floor: no chip at 384 MHz or more on a rail below 3964 mV.
+        if let Some(d) = crate::board::nano3s::get_detail_snapshot()
+            && d.pll_freq_commanded[0] > 0
+            && d.voltage_mv_commanded > 0
+            && crate::board::nano3s_canaan::high_floor_error(
+                d.pll_freq_commanded[0],
+                &offsets,
+                d.voltage_mv_commanded as i32,
+            )
+            .is_some()
+        {
             return Err(StatusCode::BAD_REQUEST);
         }
         crate::board::nano3s::write_chip_offset_command(offsets)
@@ -482,6 +534,14 @@ async fn patch_board_chip_targets(
             psu::Gate::Ok => {}
             psu::Gate::AckRequired => return Err(ack_required()),
             psu::Gate::OutOfRange => return Err(bad("a target frequency is outside 174–516 MHz")),
+        }
+        if let Some(rail) = crate::board::nano3s::get_detail_snapshot()
+            .map(|d| d.voltage_mv_commanded as i32)
+            .filter(|&v| v > 0)
+            && let Some((i, &mhz)) = abs.iter().enumerate().max_by_key(|&(_, m)| *m)
+            && let Some(e) = crate::board::nano3s_canaan::high_floor_error(mhz, &[], rail)
+        {
+            return Err(bad(&format!("chip {i}: {e}")));
         }
         crate::board::nano3s::write_chip_targets_command(abs).map_err(|_| {
             (
@@ -3058,6 +3118,24 @@ mod tests {
             validate_board_tuning(&tuning_req(None, Some(3605))),
             Ok(())
         );
+    }
+
+    #[cfg(feature = "nano3s")]
+    #[test]
+    fn manual_tuning_keeps_the_high_floor() {
+        // SPEC-AUDIT 2.4: 390 MHz at 3834 mV used to be accepted.
+        let e = check_high_floor(&tuning_req(Some([390, 410, 430, 450]), Some(3834))).unwrap_err();
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
+        let e = check_high_floor(&tuning_req(Some([384, 404, 424, 444]), Some(3938))).unwrap_err();
+        assert_eq!(e.status(), StatusCode::BAD_REQUEST);
+        assert!(check_high_floor(&tuning_req(Some([390, 410, 430, 450]), Some(3964))).is_ok());
+        assert!(check_high_floor(&tuning_req(Some([396, 416, 436, 456]), Some(3990))).is_ok());
+        assert!(check_high_floor(&tuning_req(Some([378, 398, 418, 438]), Some(3834))).is_ok());
+        assert!(check_high_floor(&tuning_req(Some([302, 322, 342, 362]), Some(3808))).is_ok());
+        // Canaan High seed: 3450 mV with a power target; FIT starts at the floor.
+        let mut seed = tuning_req(Some([396, 416, 436, 456]), Some(3450));
+        seed.power_target_w = Some(130.0);
+        assert!(check_high_floor(&seed).is_ok());
     }
 
     #[test]

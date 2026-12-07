@@ -4104,11 +4104,29 @@ fn run_worker(
                         );
                     }
                     let cur_rail = rail_current().unwrap_or(canaan::RTOS_BRINGUP_MV);
-                    let req_mv: Option<i32> = if fields[4].is_empty() {
+                    let mut req_mv: Option<i32> = if fields[4].is_empty() {
                         None
                     } else {
                         fields[4].parse::<i32>().ok().map(|mv| if fit_seed { mv.max(cur_rail) } else { mv })
                     };
+                    // High floor (3964 mV for any chip at 384 MHz or more).
+                    // The API rejects a manual setpoint below it; a Canaan
+                    // High seed (3450 mV + power target) starts the walk at
+                    // the floor, rail first and clock once it has arrived.
+                    let new_pll0 = fields[0].parse::<u32>().unwrap_or(last_applied_pll_freq[0]);
+                    let floor = canaan::min_rail_mv_for_chain(
+                        new_pll0,
+                        if fit_seed && !fields[0].is_empty() { &[0; CHIP_COUNT] } else { &chip_offset_mhz },
+                    );
+                    let rail_after = req_mv.unwrap_or(cur_rail);
+                    let setpoint = !fields[0].is_empty() || !fields[4].is_empty();
+                    if setpoint && rail_after < floor {
+                        eprintln!(
+                            "[nano3s] tuning: rail {rail_after} mV is below the {floor} mV High floor at {new_pll0} MHz -> {floor} mV"
+                        );
+                        req_mv = Some(floor);
+                    }
+                    let rail_given = !fields[4].is_empty() || req_mv.is_some();
                     let rail_rising = req_mv.is_some_and(|mv| mv > cur_rail);
                     if !fields[0].is_empty() {
                         match fields[0..4].iter().map(|f| f.parse::<u32>()).collect::<Result<Vec<u32>, _>>() {
@@ -4145,7 +4163,7 @@ fn run_worker(
                             Err(_) => eprintln!("[nano3s] malformed tune frequency fields: {s}"),
                         }
                     }
-                    if !fields[4].is_empty() {
+                    if rail_given {
                         match req_mv.ok_or(()) {
                             Ok(mv) => {
                                 let rc = rail_request(mv);
@@ -5300,7 +5318,14 @@ fn run_worker(
                         // The firmware follows the tuner (a failed send is
                         // retried next tick); only judged offsets are
                         // persisted, so a reboot never lands on a trial.
-                        send_chip_offsets(ct.offsets(), &mut chip_offset_mhz, ct.last_event());
+                        // No chip across 384 MHz on a rail below the 3964 mV
+                        // High floor; a capped trial just shows no gain.
+                        let want = canaan::cap_offsets_for_rail(
+                            last_applied_pll_freq[0],
+                            ct.offsets(),
+                            last_applied_voltage_mv.unwrap_or(canaan::RTOS_BRINGUP_MV),
+                        );
+                        send_chip_offsets(want, &mut chip_offset_mhz, ct.last_event());
                         let committed = ct.committed_offsets();
                         if committed != persisted_chip_offsets {
                             persist_chip_offsets(committed);

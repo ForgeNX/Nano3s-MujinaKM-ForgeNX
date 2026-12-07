@@ -227,6 +227,49 @@ pub(crate) fn min_rail_mv_for_pll0(pll0: u32) -> i32 {
     FIT_MIN_MV
 }
 
+/// Fastest clock on the chain: domain 0 plus the largest positive per-chip
+/// offset. The High floor protects every chip, not only the base clock.
+pub(crate) fn max_chip_clock_mhz(pll0: u32, offsets: &[i16]) -> u32 {
+    let up = offsets.iter().copied().max().unwrap_or(0).max(0) as u32;
+    pll0.saturating_add(up)
+}
+
+/// Minimum commanded rail for the chain's fastest chip.
+pub(crate) fn min_rail_mv_for_chain(pll0: u32, offsets: &[i16]) -> i32 {
+    min_rail_mv_for_pll0(max_chip_clock_mhz(pll0, offsets))
+}
+
+/// Why a manual setpoint breaks the High floor, if it does: any chip at
+/// [`HIGH_FLOOR_MIN_PLL_MHZ`] or more needs [`HIGH_MIN_RAIL_MV`].
+pub(crate) fn high_floor_error(pll0: u32, offsets: &[i16], rail_mv: i32) -> Option<String> {
+    let need = min_rail_mv_for_chain(pll0, offsets);
+    if rail_mv >= need {
+        return None;
+    }
+    let fastest = max_chip_clock_mhz(pll0, offsets);
+    let who = if fastest == pll0 {
+        format!("{pll0} MHz")
+    } else {
+        format!("{pll0} MHz with a chip at {fastest} MHz")
+    };
+    Some(format!(
+        "{who} needs a core rail of at least {need} mV (requested {rail_mv} mV): chips dropped below \
+         {HIGH_MIN_RAIL_MV} mV at {HIGH_FLOOR_MIN_PLL_MHZ} MHz and above. Raise the voltage or lower \
+         the clock below {HIGH_FLOOR_MIN_PLL_MHZ} MHz"
+    ))
+}
+
+/// Per-chip offsets limited so no chip reaches [`HIGH_FLOOR_MIN_PLL_MHZ`]
+/// while the rail is below [`HIGH_MIN_RAIL_MV`]. Only raises are limited;
+/// a base clock already at the floor is the rail floor's job.
+pub(crate) fn cap_offsets_for_rail<const N: usize>(pll0: u32, offsets: [i16; N], rail_mv: i32) -> [i16; N] {
+    if rail_mv >= HIGH_MIN_RAIL_MV || pll0 >= HIGH_FLOOR_MIN_PLL_MHZ {
+        return offsets;
+    }
+    let max_up = (HIGH_FLOOR_MIN_PLL_MHZ - 1 - pll0).min(i16::MAX as u32) as i16;
+    offsets.map(|o| o.min(max_up))
+}
+
 pub(crate) fn fit_in_holdoff(samples_since_step: usize, latest_w: f64, cap_w: f64) -> bool {
     samples_since_step < FIT_HOLDOFF_SAMPLES && !(latest_w > cap_w)
 }
@@ -703,6 +746,26 @@ mod tests {
         assert_eq!(min_rail_mv_for_pll0(352), FIT_MIN_MV);
         assert_eq!(min_rail_mv_for_pll0(302), FIT_MIN_MV);
         assert_eq!(min_rail_mv_for_pll0(174), FIT_MIN_MV);
+    }
+
+    #[test]
+    fn the_high_floor_covers_every_chip_and_manual_setpoints() {
+        assert_eq!(max_chip_clock_mhz(302, &[0, 50, -20]), 352);
+        assert_eq!(max_chip_clock_mhz(396, &[-12, -6]), 396);
+        assert_eq!(min_rail_mv_for_chain(350, &[0, 40]), HIGH_MIN_RAIL_MV);
+        assert_eq!(min_rail_mv_for_chain(302, &[0, 50]), FIT_MIN_MV);
+        // SPEC-AUDIT 2.4: a manual 390 MHz at 3834 mV was accepted.
+        let e = high_floor_error(390, &[0; 12], 3834).unwrap();
+        assert!(e.contains("3964") && e.contains("390 MHz"), "{e}");
+        assert!(high_floor_error(390, &[0; 12], 3964).is_none());
+        assert!(high_floor_error(384, &[0; 12], 3990).is_none());
+        assert!(high_floor_error(378, &[0; 12], 3834).is_none());
+        let e = high_floor_error(350, &[0, 0, 40], 3834).unwrap();
+        assert!(e.contains("chip at 390 MHz"), "{e}");
+        // The per-chip tuner may not lift a chip across 384 on a low rail.
+        assert_eq!(cap_offsets_for_rail(350, [0, 50, -20], 3834), [0, 33, -20]);
+        assert_eq!(cap_offsets_for_rail(350, [0, 50, -20], 3964), [0, 50, -20]);
+        assert_eq!(cap_offsets_for_rail(302, [0, 50, 6], 3808), [0, 50, 6]);
     }
 
     #[test]
