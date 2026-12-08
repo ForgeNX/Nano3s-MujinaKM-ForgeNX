@@ -1,6 +1,6 @@
 # Changelog
 
-## v5.2.0-ixcanaan.14-rc2 (Unreleased, Avalon Nano 3S)
+## v5.2.0-ixcanaan.14 (Unreleased, Avalon Nano 3S)
 - **ipc6.log size cap**: rtos_core no longer relies on ftruncate, which
   reports success on /sharefs without shrinking the log. When the log
   passes 2 MiB it now opens a fresh file, renames it over
@@ -17,8 +17,6 @@
   browser and previews it. A `custom` page joins the button cycle when an
   image is stored, with an optional hashrate overlay (text, ring or
   strip). Uploads are refused if they would eat into the OTA headroom.
-
-## v5.2.0-ixcanaan.14-rc1 (Unreleased, Avalon Nano 3S)
 - **Whole-chain stall recovery**: on .12 the chain stopped mining for
   15 h. rtos_core's STATUS slowed from one per 15 s to about one per
   90 s, then 11 of 12 chips lost telemetry and power fell to about 59 W.
