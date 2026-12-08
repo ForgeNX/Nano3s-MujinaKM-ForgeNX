@@ -2,40 +2,48 @@
 
 Open-source Bitcoin mining firmware.
 
-## ⚡ IxTech Distribution — Repository Updates & Windows Bring-Up
+## Canaan Avalon Nano 3S build
+
+This fork carries a Mujina build for the Canaan Avalon Nano 3S, with Stratum V2, multipool with failover, and global and per-chip manual tuning. The source is on the [`nano3s-ixcanaan`](https://github.com/karpuzmining/mujina/tree/nano3s-ixcanaan) branch.
+
+- Web flasher: [karpuzmining.com/flash](https://karpuzmining.com/flash). It flashes the Nano 3S over USB using WebUSB, so it works in Chromium-based browsers (Chrome, Edge, Brave).
+- Latest release: [v5.2.0-ixcanaan.14](https://github.com/karpuzmining/mujina/releases/latest). Each build has an OTA bundle (`.bin`) to upload from the dashboard Firmware page, and a full USB image (`.kdimg.gz`) for the flasher.
+- All releases: [Releases](https://github.com/karpuzmining/mujina/releases).
+
+## IxTech Distribution — Repository Updates & Windows Bring-Up
 
 This repository ([`IxTechCrypto/mujina`](https://github.com/IxTechCrypto/mujina)) is an active, production-hardened fork of [256foundation/mujina](https://github.com/256foundation/mujina) engineered for enterprise stability, native Windows USB CDC-ACM support, multi-chip ASIC bring-up, real-time fleet telemetry, and automated fan/frequency autotuning.
 
-### 🚀 Major Improvements & Features in this Fork
+### Major Improvements & Features in this Fork
 
-* **🪟 Native Windows Transport & CDC-ACM Hardening**:
+* **Native Windows Transport & CDC-ACM Hardening**:
   * **Custom Win32 Serial Driver (`src/transport/serial_windows.rs`)**: Complete native Windows `SerialStream` implementation utilizing Win32 overlapped asynchronous I/O and custom byte ringbuffers, eliminating external Unix serial dependencies.
   * **0-Byte EOF Prevention**: Intercepts 0-byte `ReadFile` in `SerialReader::poll_read` on Windows to return `Poll::Pending` with waker re-poll instead of premature EOF, permanently resolving `Control stream closed` errors during board initialization.
   * **COM Port Lifecycle Resiliency**: DTR/RTS auto-reset pulse handling, port settling delay, and COM handle preservation preventing USB disconnects.
   * **Detached Console Protection**: Graceful handling of `tokio::signal::windows::ctrl_c` disconnections so the daemon stays continuously hashing in background/headless runs.
 
-* **⛏️ Multi-Chip Hardware Bring-Up & Fleet Expansion**:
+* **Multi-Chip Hardware Bring-Up & Fleet Expansion**:
   * **NerdQAxe++ (BM1370 4-Chip Chain)**: Full board driver (`src/board/nerdqaxe_pp.rs`), multi-chip PLL and chain enumeration, TI TPS53647 multi-phase core buck regulator driver, and Microchip EMC2302 dual-fan controller over I2C/PMBus.
   * **Bitaxe Gamma Multi-Device Fleet Support**: Concurrently run multiple Bitaxe Gammas (BM1370) on Windows over native USB CDC-ACM without port collisions or key clashes (~1.7+ TH/s verified aggregate).
   * **Per-Chip Hashrate & Thermal Telemetry**: Reports individual chip frequencies, core voltages, and temperatures in JSON REST APIs.
 
-* **🧠 Advanced Auto-Tuning Supervisor & Intelligent Cooling**:
+* **Advanced Auto-Tuning Supervisor & Intelligent Cooling**:
   * **AxeOS-Style Fan Controller**: Closed-loop PI fan controller with EMA smoothing to eliminate acoustic oscillation while locking target ASIC junction temperatures.
   * **Adaptive Autotuner (`src/autotune.rs`)**: Dynamic frequency and core voltage tuning engine with multiple operational profiles (`Efficiency`, `Balanced`, `Max Hash`, `Target Power/Hashrate`).
   * **Chip-Count Scaled Power Capping**: Dynamic power cap calculations that scale by active ASIC count to prevent false trip-offs on multi-chip boards.
   * **Profile Persistence**: State-saving to `mujina-autotune.json` with fallback mechanisms and delta updates.
 
-* **📊 Cyberpunk Fleet HUD & Real-Time Telemetry Dashboard**:
+* **Cyberpunk Fleet HUD & Real-Time Telemetry Dashboard**:
   * **Interactive Web Interface**: Live responsive web dashboard (`dashboard.html` / `dashboard.py`) hosted on port 8088.
   * **Sub-50ms Delta Updates**: Decoupled control modals submit only modified settings, eliminating board timeout errors.
   * **Memory-Capped Log Viewer**: Real-time log streaming capped at 500 DOM elements to prevent browser lag during long runs.
   * **Promoted Mining Logs**: Elevated share submission, pool acceptance, and pool difficulty updates to `INFO` level for transparent live monitoring.
 
-* **🍓 Raspberry Pi 4 & Embedded Linux Deployment**:
+* **Raspberry Pi 4 & Embedded Linux Deployment**:
   * Complete headless deployment configuration for Raspberry Pi 4 (Debian aarch64) with native systemd service daemons (`mujina-miner`, `mujina-dashboard`).
   * **Waveshare 2.13" V4 E-Paper HUD**: Live hardware status monitor (`scripts/waveshare_epaper_monitor.py`) displaying real-time hashrate, temperatures, pool latency, and network IP.
 
-* **⚡ Canaan AvalonNano 3 / Nano 3S Support (Building on Aadhi's Foundation)**:
+* **Canaan AvalonNano 3 / Nano 3S Support (Building on Aadhi's Foundation)**:
   * **Lineage & Upstream Attribution**: Built on top of the pioneering reverse-engineering work by **Aadhi ([`aadhi1014/nano-mujina`](https://github.com/aadhi1014/nano-mujina))**, who mapped the Canaan Kendryte K230 dual-core RISC-V SoC (Big-Core RTOS `rtos_core.elf` + Little-Core Linux `mujina-minerd`), ASIC UART protocol framing, and IOMUX/PWM device tree registers.
   * **Autonomous Per-Chip Tuning (`OwnerTune` & `ChipTuner`)**: Engineered for the 12x Canaan A3197S series voltage stack. Features a two-phase optimization loop (global frequency/voltage convergence before hunting individual chip offsets) to prevent series rail dynamic impedance imbalances. Confirmed in a 6-hour soak benchmark at **5.37 TH/s @ 105.5W** (338 MHz @ 3652 mV, 0.08% reject rate), matching/exceeding stock Canaan Medium mode efficiency.
   * **Power Supply Overclock Bypass**: Decoupled consumer wall adapter 80% continuous USB-PD derating (112.0W safe default) from absolute board VRM capability (140W max). Enables high-power DC supplies (e.g. Mean Well 200W @ 28V DC via XT30 harness splice + push-pull 80mm cooling) while strictly preserving thermal (85°C/90°C) and VRM backstops.
@@ -50,7 +58,7 @@ This repository ([`IxTechCrypto/mujina`](https://github.com/IxTechCrypto/mujina)
     * **Proactive Fan Ramp Pre-Escalation**: Dynamically boosts closed-loop fan duty response by 2.5x whenever chip junction temperatures approach within $2.0^\circ\text{C}$ of the profile thermal cap, arresting temperature rise before tripping emergency frequency down-throttles.
     * **Autonomous Dual-Core Self-Healing Watchdog**: Cross-core watchdog signaling between RT-Smart Core 1 and Linux Core 0 via `/sharefs/reboot_request`. If an ASIC hardware freeze or IPC socket hang persists for >= 60s, the Linux supervisor automatically executes an autonomous hardware reboot (`/sbin/reboot -f`), re-enumerating the chain and restoring active hashing within 25 seconds without human intervention.
   * **Hardened RISC-V Toolchain & Static Linking**: Compiled strictly for RV64GC (0 illegal vector / Zb instructions) with `-C target-feature=+crt-static` to eliminate glibc dynamic loader dependencies on the K230 Busybox userland, with single-package bundle deployment (`pack_firmware_bundle.py`).
-* **🧠 Auto-Tuning Optimization & Open-Source Community Lineage**:
+* **Auto-Tuning Optimization & Open-Source Community Lineage**:
   * **Dual-Axis Pareto Search**: The upgraded autotuning engine eliminates single-axis frequency lock-in by tracking both hashrate throughput and joules-per-terahash ($\text{J/TH}$) efficiency on every search cycle. When frequency headroom narrows near thermal or power thresholds, the engine pivots dynamically to deep core-voltage trims.
   * **Fast Headroom Acceleration**: Implemented adaptive frequency step scaling ($\Delta f = 2 \times f_{\text{step}}$) when large thermal ($\Delta T \ge 10^\circ\text{C}$) and electrical ($\Delta W \ge 15\text{W}$) margins exist, cutting convergence time to optimal setpoints by over 50%.
   * **Ecosystem Attributions & Inspiration**: Our autotuning algorithms, thermal feedback loops, and frequency exploration methodology were heavily shaped by and build upon the groundbreaking work of the open-source mining firmware community:
