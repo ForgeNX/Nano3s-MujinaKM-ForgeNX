@@ -2,37 +2,34 @@
   "schema": 1,
   "model": "avalon-nano-3s",
   "source": "https://github.com/karpuzmining/mujina",
-  "updated": null,
-  "draft": true,
+  "updated": "2026-12-09T00:35:19Z",
   "releases": [
     {
-      "version": "v5.2.0-ixcanaan.12",
+      "version": "v5.2.0-Nano3s-MujinaKM.14",
       "channel": "prerelease",
-      "draft": true,
-      "published": null,
-      "commit": "66c56cc18493a560f3538f25753e0c92c7e5250a",
-      "title": "v5.2.0-ixcanaan.12 full flash image (Nano 3S)",
-      "notes_md": "DRAFT, not published. Full SPI-NAND image for a USB flash from the K230 BootROM. Flashing it erases the whole miner, including /data (Wi-Fi, pool settings and the unit's factory calibration). Not yet tested on hardware.",
-      "release_url": "https://github.com/karpuzmining/mujina/releases/tag/v5.2.0-ixcanaan.12",
+      "published": "2026-12-09T00:35:19Z",
+      "commit": "8e737ebde7bc2c0ea908fb943ac3ca1beec78e8e",
+      "title": "Mujina v5.2.0-Nano3s-MujinaKM.14 full flash image (Nano 3S)",
+      "notes_md": "Full SPI-NAND image for a USB flash from the K230 BootROM. Flashing it erases the whole miner, including /data (Wi-Fi, pool settings and the unit's factory calibration). SSH stays closed until you add a key. The USB image has not been flashed on a real unit yet.",
+      "release_url": "https://github.com/karpuzmining/mujina/releases/tag/v5.2.0-Nano3s-MujinaKM.14",
       "assets": [
         {
           "kind": "kdimg",
-          "name": "nano3s-mujina-v5.2.0-ixcanaan.12.kdimg.gz",
-          "url": "https://github.com/karpuzmining/mujina/releases/download/v5.2.0-ixcanaan.12/nano3s-mujina-v5.2.0-ixcanaan.12.kdimg.gz",
-          "sha256": "86e3753bc89e479f42bc67c4c3f4630b9996cf4516f47248dba9b3d147fe1686",
-          "size": 45817313,
+          "name": "nano3s-mujinakm-v5.2.0-14.kdimg.gz",
+          "url": "https://github.com/karpuzmining/mujina/releases/download/v5.2.0-Nano3s-MujinaKM.14/nano3s-mujinakm-v5.2.0-14.kdimg.gz",
+          "sha256": "a3874ee2d549267a6074de13f666e8571a60ce4f88a0f15a2c3438e732eed76c",
+          "size": 44677826,
           "compression": "gzip",
-          "kdimg_sha256": "339c5bb5f1fbdc03a87b7453453423f875e641a3bc4b69984acbd0126792de5c",
+          "kdimg_sha256": "e7bbb481daf2df4d4263df5f2a1a1331942135b5bdf95877ea8cb5e7fbd5c799",
           "kdimg_size": 129232128,
           "site": {
-            "mirror_url": "https://karpuzmining.com/wp-content/uploads/mujina/v5.2.0-ixcanaan.12/nano3s-mujina-v5.2.0-ixcanaan.12.kdimg.gz"
+            "mirror_url": "https://karpuzmining.com/wp-content/uploads/mujina/v5.2.0-Nano3s-MujinaKM.14/nano3s-mujinakm-v5.2.0-14.kdimg.gz"
           }
         }
       ]
     }
   ],
   "site": {
-    "draft": true,
-    "note": "Draft for review. Do not publish until the image has passed the hardware test. sha256 and size describe the published .kdimg.gz bytes, which is what the /flash/ page and k230-flasher.js check; kdimg_sha256 and kdimg_size describe the decompressed image."
+    "note": "sha256 and size describe the published .kdimg.gz bytes, which the /flash/ page and k230-flasher.js check. kdimg_sha256 and kdimg_size describe the unpacked image; pass them to flash() as kdimgSha256 and kdimgSize. Channel stays prerelease until the first hardware flash passes."
   }
 }

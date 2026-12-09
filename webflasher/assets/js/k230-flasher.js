@@ -5,7 +5,7 @@
  *
  *   isSupported(): boolean
  *   connect(): Promise<USBDevice>
- *   flash(device, source, { sha256, size, onProgress, onLog, signal }): Promise<void>
+ *   flash(device, source, { sha256, size, kdimgSha256?, kdimgSize?, onProgress, onLog, signal }): Promise<void>
  *
  * connect() only asks the browser for the K230 (USB 29F1:0230). It does not open the device.
  * flash() opens and claims it, checks the source bytes, starts the loader, writes every
@@ -91,7 +91,7 @@ export function connect() {
  * the SPI NAND of the K230 behind `device`, then reboot it.
  */
 export async function flash(device, source, options = {}) {
-  const { sha256, size, onProgress, onLog, signal } = options;
+  const { sha256, size, kdimgSha256, kdimgSize, onProgress, onLog, signal } = options;
   const log = (line) => { if (typeof onLog === 'function') { try { onLog(String(line)); } catch (e) { /* page error */ } } };
   const progress = (done, total, phase) => {
     if (typeof onProgress === 'function') { try { onProgress(done, total, phase); } catch (e) { /* page error */ } }
@@ -105,10 +105,16 @@ export async function flash(device, source, options = {}) {
   }
   if (typeof sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sha256)) throw new TypeError('flash(): sha256 must be 64 hex characters.');
   if (!Number.isSafeInteger(size) || size <= 0) throw new TypeError('flash(): size must be a positive integer.');
+  // Optional: the unpacked .kdimg (catalog kdimg_sha256 / kdimg_size). Checked after gunzip when given.
+  if (kdimgSha256 != null && (typeof kdimgSha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(kdimgSha256))) {
+    throw new TypeError('flash(): kdimgSha256 must be 64 hex characters when given.');
+  }
+  if (kdimgSize != null && (!Number.isSafeInteger(kdimgSize) || kdimgSize <= 0)) throw new TypeError('flash(): kdimgSize must be a positive integer when given.');
   checkAbort(signal);
 
   // 1. verify: the published bytes, then the kdimg inside them. Nothing touches the device yet.
-  const image = await loadImage(source, sha256.toLowerCase(), size, ctx);
+  const unpacked = { sha256: kdimgSha256 ? kdimgSha256.toLowerCase() : null, size: kdimgSize || null };
+  const image = await loadImage(source, sha256.toLowerCase(), size, unpacked, ctx);
 
   // 2. loader: open the device; if it is still in BootROM, push the loader and wait for it.
   let dev = await openDevice(device);
@@ -213,28 +219,45 @@ async function readSourceBytes(source, signal) {
   throw new TypeError('flash(): source must be a Blob (or a same-origin URL).');
 }
 
-async function gunzip(bytes, signal) {
+/** gzip ISIZE trailer: the unpacked length mod 2^32 (exact for anything under 4 GiB). */
+function gzipISize(bytes) {
+  if (bytes.length < 18) return 0;
+  const o = bytes.length - 4;
+  return (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+}
+
+const MAX_PREALLOC = 1024 * 1048576;
+
+/**
+ * Gunzip `blob` into one buffer. `hint` (catalog kdimg_size, else the gzip trailer) sizes the
+ * buffer up front so the image is never held twice (chunk list plus copy) while it is unpacked.
+ */
+async function gunzip(blob, hint, signal) {
   if (typeof DecompressionStream !== 'function') throw namedError('NotSupportedError', 'This browser cannot decompress .gz images.');
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'));
   const reader = stream.getReader();
-  const chunks = [];
+  let out = new Uint8Array(hint > 0 && hint <= MAX_PREALLOC ? hint : 16 * 1048576);
   let total = 0;
   try {
     for (;;) {
       checkAbort(signal);
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value);
+      if (total + value.length > out.length) {
+        if (total + value.length > 4 * MAX_PREALLOC) throw new Error('unpacked image is implausibly large');
+        const grown = new Uint8Array(Math.max(out.length * 2, total + value.length));
+        grown.set(out.subarray(0, total), 0);
+        out = grown;
+      }
+      out.set(value, total);
       total += value.length;
     }
   } catch (e) {
-    if (e && e.name === 'AbortError') { reader.cancel().catch(() => {}); throw e; }
-    throw namedError('ImageError', 'The .gz image could not be decompressed: ' + (e && e.message ? e.message : e));
+    reader.cancel().catch(() => {});
+    if (e && e.name === 'AbortError') throw e;
+    throw namedError('ImageError', 'The .gz image could not be decompressed: ' + (e && e.message ? e.message : e) + '. Nothing was written.');
   }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return out;
+  return total === out.length ? out : out.slice(0, total);
 }
 
 /** Parse and validate a .kdimg the way kdimage.py does. Returns { header, items, maxOffset }. */
@@ -294,10 +317,10 @@ function parseKdimg(bytes) {
   return { header, items, maxOffset };
 }
 
-async function loadImage(source, sha256, size, ctx) {
+async function loadImage(source, sha256, size, unpacked, ctx) {
   const { log, progress, signal } = ctx;
   progress(0, size, 'verify');
-  const published = await readSourceBytes(source, signal);
+  let published = await readSourceBytes(source, signal);
   checkAbort(signal);
   if (published.length !== size) {
     throw namedError('ImageError', 'The image is ' + published.length + ' bytes but should be ' + size + '. Nothing was written.');
@@ -309,10 +332,23 @@ async function loadImage(source, sha256, size, ctx) {
   let bytes = published;
   if (published.length >= 2 && published[0] === 0x1f && published[1] === 0x8b) {
     log('Decompressing the .gz image in the browser...');
-    bytes = await gunzip(published, signal);
+    // Stream from the caller's Blob when there is one, and drop our copy of the packed bytes.
+    const packed = typeof Blob !== 'undefined' && source instanceof Blob ? source : new Blob([published]);
+    const hint = unpacked.size || gzipISize(published);
+    published = null;
+    bytes = null;
+    bytes = await gunzip(packed, hint, signal);
     log('Decompressed to ' + bytes.length + ' bytes.');
   }
   checkAbort(signal);
+  if (unpacked.size && bytes.length !== unpacked.size) {
+    throw namedError('ImageError', 'The unpacked image is ' + bytes.length + ' bytes but should be ' + unpacked.size + '. Nothing was written.');
+  }
+  if (unpacked.sha256) {
+    const got2 = await sha256Hex(bytes);
+    if (got2 !== unpacked.sha256) throw namedError('ImageError', 'Unpacked image SHA-256 mismatch: expected ' + unpacked.sha256 + ', got ' + got2 + '. Nothing was written.');
+    log('Unpacked image matches the catalog (' + bytes.length + ' bytes, SHA-256 ' + unpacked.sha256.slice(0, 16) + '...).');
+  }
 
   const image = parseKdimg(bytes);
   const { header, items } = image;

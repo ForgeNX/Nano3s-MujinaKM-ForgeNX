@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>k230-flasher.js in Chrome against the simulated K230</title>
+<script type="importmap">{ "imports": { "node:crypto": "/test/chrome/sha256-shim.mjs" } }</script>
+<script type="module">
+import * as flasher from '/js/k230-flasher.js';
+import { Model } from '/test/fake_k230.mjs';
+
+const subtleHex = async (b) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)), (x) => x.toString(16).padStart(2, '0')).join('');
+
+// Same as the /flash/ page (karpuz-2026 assets/js/flash.js download()): stream, count, Blob.
+async function download(url, expected) {
+  const res = await fetch(url, { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new Error('The image download failed (HTTP ' + res.status + ').');
+  const parts = [];
+  let done = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    parts.push(value);
+    done += value.length;
+  }
+  if (done !== expected) throw new Error('The download is ' + done + ' bytes but the catalog says ' + expected + '. Not flashing.');
+  return { blob: new Blob(parts, { type: 'application/octet-stream' }), contentType: res.headers.get('content-type'), contentEncoding: res.headers.get('content-encoding') };
+}
+
+window.runFlash = async (cfg) => {
+  const t0 = performance.now();
+  const out = { ua: navigator.userAgent, secure: isSecureContext, phases: [], lines: [] };
+  try {
+    const spec = await (await fetch('/test/fake-device.json')).json();
+    const model = new Model(spec, { start: cfg.start });
+    Object.defineProperty(navigator, 'usb', { value: model.usb(), configurable: true });
+    const asset = cfg.asset;
+    const dl = await download(asset.mirror_url, asset.size);
+    out.contentType = dl.contentType; out.contentEncoding = dl.contentEncoding;
+    const got = await subtleHex(await dl.blob.arrayBuffer());
+    if (got !== asset.sha256) throw new Error('SHA-256 mismatch ' + got);
+    const dev = await flasher.connect();
+    await flasher.flash(dev, dl.blob, {
+      sha256: asset.sha256, size: asset.size,
+      ...(cfg.passUnpacked ? { kdimgSha256: asset.kdimg_sha256, kdimgSize: asset.kdimg_size } : {}),
+      onLog: (l) => out.lines.push(l),
+      onProgress: (d, t, p) => { if (out.phases[out.phases.length - 1] !== p) out.phases.push(p); },
+    });
+    out.transfers = model.log.length;
+    out.logSha = await subtleHex(new TextEncoder().encode(model.log.join('\n') + '\n'));
+    out.flashSha = await subtleHex(model.flash);
+    // Every WRITE_LBA command packet from the log, then the flash region it covers.
+    out.writes = [];
+    let cur = null;
+    for (const line of model.log) {
+      const r = JSON.parse(line);
+      if (r.op === 'out' && r.len === 60 && r.data && r.data.startsWith('2100')) {
+        const b = new Uint8Array(r.data.match(/../g).map((h) => parseInt(h, 16)));
+        const dv = new DataView(b.buffer);
+        cur = { offset: Number(dv.getBigUint64(6, true)), size: Number(dv.getBigUint64(14, true)), sent: 0 };
+        out.writes.push(cur);
+      } else if (cur && r.op === 'out' && !cur.done) cur.sent += r.len;
+      else if (cur && r.op === 'in' && r.data && r.data.includes('575249544520444f4e45')) cur.done = true;
+    }
+    for (const w of out.writes) w.flashSha = await subtleHex(model.flash.subarray(w.offset, w.offset + w.size));
+    out.ok = true;
+  } catch (e) {
+    out.ok = false; out.error = (e && e.name) + ': ' + (e && e.message);
+  }
+  out.ms = Math.round(performance.now() - t0);
+  return out;
+};
+window.ready = true;
+</script>

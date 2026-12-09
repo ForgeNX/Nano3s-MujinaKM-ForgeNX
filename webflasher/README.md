@@ -10,10 +10,14 @@
 ```js
 isSupported(): boolean        // secure context and navigator.usb
 connect(): Promise<USBDevice> // requestDevice({ filters: [{ vendorId: 0x29F1, productId: 0x0230 }] }); does not open it
-flash(device, source, { sha256, size, onProgress(bytesDone, total, phase), onLog(line), signal }): Promise<void>
+flash(device, source, { sha256, size, kdimgSha256, kdimgSize, onProgress(bytesDone, total, phase), onLog(line), signal }): Promise<void>
 ```
 
 `source` is a `Blob` of the published bytes, either `.kdimg.gz` or a raw `.kdimg`. `sha256` and `size` describe those bytes. A same-origin URL also works; any other origin, or a redirect to one, is refused.
+
+`kdimgSha256` and `kdimgSize` are optional: the catalog's `kdimg_sha256` and `kdimg_size` for the unpacked image. When given, the unpacked bytes must match them too (the same line as the release's `SHA256SUMS`). Without them the image is still covered by the outer hash, the header and table CRC32s and every partition's SHA-256.
+
+Memory: the `.kdimg.gz` is unpacked straight from the caller's `Blob` into one buffer sized from `kdimgSize` (or the gzip trailer), so the 129 MB image is held once, next to the 45 MB packed file.
 
 What `flash()` does, in order:
 
@@ -46,14 +50,24 @@ The module ports k230_flash_py 1.4.0 (`burners.py`, `usb_utils.py`, `api.py`, `k
 - **Read timeouts:** WebUSB transfers cannot time out or be cancelled. A command that times out is fatal, and the user must power-cycle the miner. A drain read that times out stays pending and receives the next response, which on the wire is the same as libusb's NAK-until-timeout.
 - **`set_configuration`:** WebUSB `selectConfiguration()` always sends SET_CONFIGURATION and releases claims (spec), so the module re-claims after each one, at the same points where k230-flash calls `set_configuration()`.
 
+## Hosting requirements (the /flash/ page)
+
+- Serve the `.kdimg.gz` from the same origin as the page (karpuzmining.com, under `wp-content/uploads/mujina/<version>/`) as `Content-Type: application/gzip` with **no `Content-Encoding` header**. With `Content-Encoding: gzip` the browser unpacks it during the download, the page sees 129232128 bytes instead of the catalog size and refuses to flash (test/chrome covers this).
+- Serve `loader_spi_nand.bin` unmodified and uncompressed next to `k230-flasher.js` (427000 bytes, pinned SHA-256).
+- HTTPS (WebUSB needs a secure context). No CORS headers are needed for same-origin files.
+- `site.mirror_url` must be on the page's exact origin. If the site is ever served from `www.`, use a root-relative URL (`/wp-content/uploads/mujina/...`).
+
 ## Tests (no hardware)
 
 ```
 webflasher/test/run_all.sh STOCK.kdimg IMAGE.kdimg IMAGE.kdimg.gz OUTDIR [python-with-k230-flash-1.4.0]
+PUPPETEER_CORE=.../node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js \
+  node webflasher/test/chrome/run_chrome.mjs --kdimg IMAGE.kdimg --gz IMAGE.kdimg.gz --version VERSION --py-logs OUTDIR --out OUTDIR
 ```
 
 1. `run_py.py` runs the real k230-flash 1.4.0 package (`api.flash_kdimg(..., media_type="SPI_NAND", auto_reboot=True)`, the same as `k230-flash -m SPI_NAND --auto-reboot`). It uses a simulated K230 (`fake_k230.py`) behind a pyusb facade and records every completed USB transfer.
-2. `run_tests.mjs` runs the module in Node against the same simulated device behind a fake `navigator.usb` (`fake_k230.mjs`, same behaviour and log format). It checks:
+2. `parse_py.py` dumps the partition table as k230-flash 1.4.0 reads it (`KburnKdImage`, every payload hash verified).
+3. `run_tests.mjs` runs the module in Node against the same simulated device behind a fake `navigator.usb` (`fake_k230.mjs`, same behaviour and log format). It checks:
    - **Transfer logs:** the module's log must equal k230-flash's byte for byte. The log records every control request with its fields, plus every bulk payload (in full up to 64 bytes, by SHA-256 above that).
    - **Flash contents:** the final simulated flash must also equal an independent computation from the kdimg.
    - **Other cases:**
@@ -61,7 +75,10 @@ webflasher/test/run_all.sh STOCK.kdimg IMAGE.kdimg IMAGE.kdimg.gz OUTDIR [python
      - cross-origin URL refused, same-origin URL accepted;
      - abort before start and during write;
      - the reconnect path, and phase order;
-     - exactly three exports.
+     - exactly three exports;
+     - a write audit: every `WRITE_LBA` command (offset and size), the bytes sent behind it and the device's `WRITE DONE`, against the kdimg payload plus 0xFF padding at that offset, against k230-flash's own parse, and nothing written outside the partitions;
+     - the optional `kdimgSha256`/`kdimgSize` checks, and a truncated `.gz`.
+4. `chrome/run_chrome.mjs` runs the same module in real headless Chrome (puppeteer-core, system Chrome), with the simulated K230 behind `navigator.usb`. A local server serves the `.kdimg.gz` at the mirror path; the page downloads it the way the /flash/ page does (stream, count, `Blob`, SHA-256) and calls `flash()`. The transfer log must equal k230-flash's and every partition's flash bytes must match. A second run serves the `.gz` with `Content-Encoding: gzip` and must be refused before any USB transfer.
 
 The device model's unknowns (CPU-info strings, the loader's IN endpoint, chunk size, block size) are stand-ins in `fake-device.json`. The comparison shows that the module does what k230-flash does with the same device. It cannot show what the real device does.
 

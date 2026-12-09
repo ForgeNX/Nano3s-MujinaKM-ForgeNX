@@ -161,6 +161,116 @@ await test('same-origin URL source works; cross-origin URL is refused before any
   assert(sha(model.flash) === flashSha.stock, 'flash content via URL source');
 });
 
+// ---- write audit: every WRITE_LBA, the bytes behind it, and the flash it left ------------
+function parseParts(path) {
+  // Independent of the module: offsets straight from the v1 table (as expectedFlash).
+  const img = readFileSync(path);
+  assert(img.readUInt32LE(12) < 2, 'audit parser handles the v1 partition table only');
+  const n = img.readUInt32LE(16);
+  const parts = [];
+  for (let i = 0; i < n; i++) {
+    const o = 512 + i * 256;
+    const q = o + 24;
+    let end = q + 40 + 32;
+    while (end > q + 40 && img[end - 1] === 0) end--;
+    const p = { name: img.subarray(q + 40, end).toString('utf8'), offset: img.readUInt32LE(o + 4), size: img.readUInt32LE(o + 8),
+      content_offset: img.readUInt32LE(q), content_size: img.readUInt32LE(q + 4), sha256: img.subarray(q + 8, q + 40).toString('hex') };
+    p.write_size = Math.max(p.size, p.content_size);
+    parts.push(p);
+  }
+  return { img, parts: parts.sort((a, b) => a.offset - b.offset) };
+}
+function writeCommands(log) {
+  // WRITE_LBA command packets (cmd 0x0021) and the bulk OUT bytes up to the device's WRITE DONE.
+  const writes = [];
+  let cur = null;
+  for (const line of log) {
+    const r = JSON.parse(line);
+    if (r.op === 'out' && r.len === 60 && r.data && r.data.startsWith('2100')) {
+      const b = Buffer.from(r.data, 'hex');
+      cur = { offset: Number(b.readBigUInt64LE(6)), size: Number(b.readBigUInt64LE(14)), size2: Number(b.readBigUInt64LE(22)), sent: 0, chunks: 0, zlp: 0, done: false };
+      writes.push(cur);
+    } else if (cur && !cur.done && r.op === 'out') {
+      if (r.len === 0) cur.zlp++; else { cur.sent += r.len; cur.chunks++; }
+    } else if (cur && r.op === 'in' && r.data && r.data.startsWith('2180') && r.data.includes('575249544520444f4e45')) {
+      cur.done = true;
+      cur.result = Buffer.from(r.data, 'hex').readUInt16LE(2);
+    }
+  }
+  return writes;
+}
+function writeAudit(imgPath, log, flash, pyParse) {
+  const { img, parts } = parseParts(imgPath);
+  if (pyParse) {
+    const py = pyParse.parts.slice().sort((a, b) => a.offset - b.offset);
+    assert(py.length === parts.length, 'k230-flash sees ' + py.length + ' parts, audit parser ' + parts.length);
+    for (let i = 0; i < parts.length; i++) {
+      for (const k of ['name', 'offset', 'size', 'content_offset', 'content_size', 'write_size', 'sha256']) {
+        assert(py[i][k] === parts[i][k], 'part ' + i + ' ' + k + ': k230-flash ' + py[i][k] + ' vs audit ' + parts[i][k]);
+      }
+    }
+  }
+  const writes = writeCommands(log);
+  assert(writes.length === parts.length, writes.length + ' WRITE_LBA commands for ' + parts.length + ' parts');
+  const rows = [];
+  const covered = new Uint8Array(flash.length);
+  parts.forEach((p, i) => {
+    const w = writes[i];
+    assert(w.offset === p.offset && w.size === p.write_size && w.size2 === p.write_size, p.name + ': WRITE_LBA ' + w.offset + '/' + w.size + ' vs part ' + p.offset + '/' + p.write_size);
+    assert(w.sent === p.write_size && w.done && w.result === 1, p.name + ': sent ' + w.sent + ' of ' + p.write_size + ', done ' + w.done);
+    const payload = img.subarray(p.content_offset, p.content_offset + p.content_size);
+    assert(sha(payload) === p.sha256, p.name + ': payload hash in the kdimg');
+    const want = Buffer.alloc(p.write_size, 0xff);
+    payload.copy(want, 0);
+    const got = flash.subarray(p.offset, p.offset + p.write_size);
+    assert(Buffer.compare(Buffer.from(got.buffer, got.byteOffset, got.byteLength), want) === 0, p.name + ': flash bytes differ from the kdimg payload');
+    covered.fill(1, p.offset, p.offset + p.write_size);
+    rows.push({ name: p.name, offset: '0x' + p.offset.toString(16).toUpperCase().padStart(8, '0'), write_size: p.write_size,
+      content_size: p.content_size, chunks: w.chunks, zlp: w.zlp, flash_sha256: sha(got), payload_sha256: p.sha256, match: true });
+  });
+  for (let i = 0; i < flash.length; i++) if (!covered[i] && flash[i] !== 0xff) throw new Error('flash byte outside every partition was written at 0x' + i.toString(16));
+  return rows;
+}
+let pyParse = null;
+try { pyParse = JSON.parse(readFileSync(join(pyDir, 'py-img-parse.json'), 'utf8')); } catch (e) { pyParse = null; }
+
+await test('write audit: .kdimg.gz from BootROM, every WRITE_LBA and its bytes against the kdimg (and k230-flash parse)', async () => {
+  useModel(new Model(spec, { start: 'brom' }));
+  const { o } = opts(published(args.gz));
+  await flasher.flash(await flasher.connect(), blobOf(args.gz), o);
+  const rows = writeAudit(args.kdimg, model.log, model.flash, pyParse);
+  writeFileSync(join(args.out, 'write-audit.json'), JSON.stringify({ image: args.gz, k230_flash_parse_compared: !!pyParse, parts: rows }, null, 1) + '\n');
+  return { parts: rows.length, k230_flash_parse_compared: !!pyParse, bytes: rows.reduce((n, r) => n + r.write_size, 0) };
+});
+
+await test('catalog kdimg_sha256 and kdimg_size: accepted when right, rejected with no USB transfers when wrong', async () => {
+  const kd = readFileSync(args.kdimg);
+  const good = { kdimgSha256: sha(kd), kdimgSize: kd.length };
+  useModel(new Model(spec, { start: 'uboot' }));
+  const { o, lines } = opts(published(args.gz), good);
+  await flasher.flash(await flasher.connect(), blobOf(args.gz), o);
+  assert(lines.some((l) => l.startsWith('Unpacked image matches')), 'unpacked check logged');
+  assert(sha(model.flash) === flashSha.img, 'flash content');
+  for (const [label, extra, want] of [
+    ['sha', { ...good, kdimgSha256: 'f'.repeat(64) }, /Unpacked image SHA-256 mismatch/],
+    ['size', { ...good, kdimgSize: kd.length - 1 }, /unpacked image is/],
+  ]) {
+    useModel(new Model(spec, { start: 'brom' }));
+    await rejects(flasher.flash(await flasher.connect(), blobOf(args.gz), opts(published(args.gz), extra).o),
+      (e) => assert(e.name === 'ImageError' && want.test(e.message), label + ': ' + e.message), label);
+    assert(model.log.length === 1, label + ': no transfers');
+  }
+});
+
+await test('truncated .kdimg.gz (outer hash valid) is rejected with no USB transfers', async () => {
+  useModel(new Model(spec, { start: 'brom' }));
+  const gz = readFileSync(args.gz);
+  const cut = gz.subarray(0, gz.length - 4096);
+  await rejects(flasher.flash(await flasher.connect(), new Blob([cut]), opts({ sha256: sha(cut), size: cut.length }).o),
+    (e) => assert(e.name === 'ImageError', e.name + ': ' + e.message), 'truncated');
+  assert(model.log.length === 1, 'no transfers');
+});
+
 // ---- nothing is written unless everything checks out ------------------------------------
 for (const [label, mutate, want] of [
   ['wrong sha256', (p) => ({ ...p, sha256: '0'.repeat(64) }), /SHA-256 mismatch/],
