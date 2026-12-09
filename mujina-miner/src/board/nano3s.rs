@@ -3452,6 +3452,8 @@ fn run_worker(
     telemetry_tx: watch::Sender<BoardTelemetry>,
 ) {
     let _ = get_display_state();
+    // Keeps /sharefs/ipc6.log under its cap; rtos_core cannot (see module docs).
+    crate::board::nano3s_log_rotate::spawn_watcher();
     let mut led = Ws2812Strip::open();
     led.set_all(led_color::INITIALIZING);
     // Phase/decay/PRNG memory for the animated LED effects (everything

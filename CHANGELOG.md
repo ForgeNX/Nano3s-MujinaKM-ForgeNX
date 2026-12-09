@@ -1,5 +1,19 @@
 # Changelog
 
+## v5.2.0-Nano3s-MujinaKM.15-rc1 (Unreleased, Avalon Nano 3S)
+- **ipc6.log size cap, fixed**: the .14 rename-and-dup2 rotation in
+  rtos_core fails on the device with EBUSY ("rotate failed at 2097158
+  bytes, errno=16"), so the log kept growing past 2 MiB and ate into the
+  7.5 MiB /mntapp partition. rtos_core reaches /sharefs through the Linux
+  sharefs daemon, which has no truncate call, and cannot rename over a
+  file it holds open. minerd now caps the log from the Linux side: once
+  /sharefs/ipc6.log reaches 1 MiB it keeps the last 64 KiB (whole lines),
+  truncates the same file in place and appends one "rotated" line. The
+  file is never renamed or replaced, so the daemon's open descriptor stays
+  valid; the daemon opens it with O_APPEND, so its next write lands at the
+  new end of file. rtos_core is unchanged. The host reproduction is in
+  tools/ipc6-log-rotate-repro.
+
 ## v5.2.0-Nano3s-MujinaKM.14 (Unreleased, Avalon Nano 3S)
 - **Renamed**: the build is now called Nano3s-MujinaKM. This is the same code
   as v5.2.0-ixcanaan.14 under the new name; earlier builds keep their
