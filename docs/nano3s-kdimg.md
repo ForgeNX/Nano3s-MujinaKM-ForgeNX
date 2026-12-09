@@ -11,15 +11,16 @@ and `--epoch` always produce the same SHA-256.
 ```
 sudo apt install mtd-utils fakeroot curl python3      # Debian/Ubuntu
 scripts/build_kdimg.sh \
-    --version v5.2.0-ixcanaan.12 \
-    --minerd path/to/mujina-minerd-v5.2.0-ixcanaan.12 \
+    --version v5.2.0-Nano3s-MujinaKM.14 \
+    --name nano3s-mujinakm-v5.2.0-14 \
+    --minerd path/to/mujina-minerd-v5.2.0-Nano3s-MujinaKM.14 \
     --companions path/to/built/tree \
-    --out kdimg-out/v5.2.0-ixcanaan.12 \
+    --out kdimg-out/v5.2.0-Nano3s-MujinaKM.14 \
     --deny-file ~/private/deny.txt          # optional, keep it outside the repo
 ```
 
 The script writes these outputs:
-- `nano3s-mujina-<version>.kdimg` and `.kdimg.gz` (gzip `-9 -n`)
+- `<name>.kdimg` and `<name>.kdimg.gz` (gzip `-9 -n`). `--name` defaults to `nano3s-mujina-<version>`; releases use the asset name, for example `nano3s-mujinakm-v5.2.0-14`.
 - `SHA256SUMS`
 - `build-info.json`, which records the input and output hashes
 - `partitions.txt`
@@ -148,9 +149,9 @@ Hardware:
 
 ```
 python3 -m pip install k230-flash==1.4.0        # MIT, github.com/kendryte/k230_flash_py
-gunzip -k nano3s-mujina-<version>.kdimg.gz
+gunzip -k nano3s-mujinakm-v5.2.0-14.kdimg.gz
 k230-flash --list-devices
-k230-flash -m SPI_NAND nano3s-mujina-<version>.kdimg
+k230-flash -m SPI_NAND nano3s-mujinakm-v5.2.0-14.kdimg
 ```
 
 k230-flash sends `loader_spi_nand.bin` to the BootROM. The device re-enumerates with the same ID, and the tool then writes the 11 partitions. Expect a few minutes. When it finishes:

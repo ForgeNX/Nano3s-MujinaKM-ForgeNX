@@ -2,13 +2,16 @@
 # Build a full, flashable Avalon Nano 3S image (.kdimg) for a Mujina release,
 # or a Canaan stock-restore image. Runs unprivileged (re-executes under fakeroot).
 #
-#   scripts/build_kdimg.sh --version v5.2.0-ixcanaan.12 --minerd path/to/mujina-minerd [options]
+#   scripts/build_kdimg.sh --version v5.2.0-Nano3s-MujinaKM.14 --name nano3s-mujinakm-v5.2.0-14 \
+#     --minerd path/to/mujina-minerd [options]
 #   scripts/build_kdimg.sh --stock-restore [options]
 #
 # Options
 #   --companions DIR  tree holding the built companions at their cargo/build paths
 #                     (default: this repo). Each one must be byte-identical to the copy
 #                     embedded in --minerd, so the first boot does not re-sync or reboot.
+#   --name BASE       output file name without .kdimg (default: nano3s-mujina-<version>);
+#                     use the release asset name so the files need no renaming
 #   --out DIR         output directory (default: ./kdimg-out/<version>)
 #   --work DIR        scratch directory (default: <out>/work, removed unless --keep-work)
 #   --inputs DIR      download cache for pinned inputs (default: <out>/../inputs)
@@ -34,10 +37,11 @@ PEB=131072
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "[kdimg] $*"; }
 
-VERSION= MINERD= COMPANIONS=$REPO OUT= WORK= INPUTS= DENY= EPOCH= HARDEN=0 DOOM=0 KEEP=0 STOCK=0
+VERSION= NAME= MINERD= COMPANIONS=$REPO OUT= WORK= INPUTS= DENY= EPOCH= HARDEN=0 DOOM=0 KEEP=0 STOCK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION=$2; shift 2;;
+    --name) NAME=$2; shift 2;;
     --minerd) MINERD=$(readlink -f "$2"); shift 2;;
     --companions) COMPANIONS=$(readlink -f "$2"); shift 2;;
     --out) OUT=$2; shift 2;;
@@ -57,6 +61,8 @@ done
 if [ "$STOCK" = 1 ]; then VERSION=${VERSION:-canaan-sdk-2025012001}; fi
 [ -n "$VERSION" ] || die "--version is required"
 [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad --version"
+NAME=${NAME:-nano3s-mujina-$VERSION}
+[[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad --name"
 [ "$STOCK" = 1 ] || [ -f "${MINERD:-}" ] || die "--minerd FILE is required"
 OUT=$(readlink -m "${OUT:-$PWD/kdimg-out/$VERSION}")
 WORK=$(readlink -m "${WORK:-$OUT/work}")
@@ -66,7 +72,7 @@ EPOCH=${EPOCH:-$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)}
 # Re-exec under fakeroot so ubireader can restore modes/owners and mkfs sees root files.
 if [ "$(id -u)" != 0 ] && [ -z "${FAKEROOTKEY:-}" ]; then
   command -v fakeroot >/dev/null || die "fakeroot not found (apt install fakeroot)"
-  args=(--version "$VERSION" --out "$OUT" --work "$WORK" --inputs "$INPUTS" --epoch "$EPOCH" --companions "$COMPANIONS")
+  args=(--version "$VERSION" --name "$NAME" --out "$OUT" --work "$WORK" --inputs "$INPUTS" --epoch "$EPOCH" --companions "$COMPANIONS")
   [ -n "$MINERD" ] && args+=(--minerd "$MINERD")
   [ -n "$DENY" ] && args+=(--deny-file "$DENY")
   [ "$HARDEN" = 1 ] && args+=(--harden-ssh)
@@ -247,7 +253,7 @@ for p in lay["parts"]:
     p.pop("sha256", None); p.pop("sha_ok", None); p.pop("content_offset", None); p.pop("content_size", None)
 json.dump(lay, open(f"{w}/layout.json", "w"), indent=1)
 PY
-IMG=$OUT/nano3s-mujina-$VERSION.kdimg
+IMG=$OUT/$NAME.kdimg
 python3 "$T/kdimg.py" pack "$WORK/layout.json" "$IMG"
 
 # ---------------------------------------------------------------- verify
@@ -283,11 +289,10 @@ SCAN=(--rootfs "${FINAL[08_rootfs_ubi]}" --app "${FINAL[09_app_ubi]}" --data "${
 python3 "$T/scan_image.py" "${SCAN[@]}" | tee "$OUT/scan.txt"
 
 gzip -9 -n -k -f "$IMG"
-python3 - "$OUT" "$VERSION" "$EPOCH" "$MINERD" "$COMPANIONS" "$HARDEN" "$DOOM" "$T/inputs.lock" <<'PY'
+python3 - "$OUT" "$VERSION" "$EPOCH" "$MINERD" "$COMPANIONS" "$HARDEN" "$DOOM" "$T/inputs.lock" "$IMG" <<'PY'
 import hashlib, json, os, sys
-out, ver, epoch, minerd, comp, harden, doom, lock = sys.argv[1:]
+out, ver, epoch, minerd, comp, harden, doom, lock, img = sys.argv[1:]
 h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-img = f"{out}/nano3s-mujina-{ver}.kdimg"
 info = {
   "version": ver, "model": "avalon-nano-3s", "chip": "K230", "medium": "SPI_NAND",
   "epoch": int(epoch), "harden_ssh": harden == "1", "with_doom": doom == "1",
@@ -298,6 +303,6 @@ info = {
 }
 json.dump(info, open(f"{out}/build-info.json", "w"), indent=1)
 PY
-( cd "$OUT" && sha256sum "nano3s-mujina-$VERSION.kdimg" "nano3s-mujina-$VERSION.kdimg.gz" >SHA256SUMS )
+( cd "$OUT" && sha256sum "$NAME.kdimg" "$NAME.kdimg.gz" >SHA256SUMS )
 [ "$KEEP" = 1 ] || rm -rf "$WORK"
 log "done"; cat "$OUT/SHA256SUMS"; ls -l "$OUT"
