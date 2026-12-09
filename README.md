@@ -326,7 +326,7 @@ GitHub.
 
 ## Credits
 
-The ixcanaan Nano 3S build is based on the IX Tech fork,
+The Nano3s-MujinaKM build is based on the IX Tech fork,
 [IxTechCrypto/mujina](https://github.com/IxTechCrypto/mujina), which is a
 fork of [256foundation/mujina](https://github.com/256foundation/mujina).
 

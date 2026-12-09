@@ -1,6 +1,9 @@
 # Changelog
 
-## v5.2.0-ixcanaan.14 (Unreleased, Avalon Nano 3S)
+## v5.2.0-Nano3s-MujinaKM.14 (Unreleased, Avalon Nano 3S)
+- **Renamed**: the build is now called Nano3s-MujinaKM. This is the same code
+  as v5.2.0-ixcanaan.14 under the new name; earlier builds keep their
+  ixcanaan names and releases.
 - **ipc6.log size cap**: rtos_core no longer relies on ftruncate, which
   reports success on /sharefs without shrinking the log. When the log
   passes 2 MiB it now opens a fresh file, renames it over
