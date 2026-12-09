@@ -2,13 +2,13 @@
 
 Open-source Bitcoin mining firmware.
 
-## Canaan Avalon Nano 3S build
+## Canaan Avalon Nano 3S build (Nano3s-MujinaKM)
 
-This fork carries a Mujina build for the Canaan Avalon Nano 3S, with Stratum V2, multipool with failover, and global and per-chip manual tuning. The source is on the [`nano3s-ixcanaan`](https://github.com/karpuzmining/mujina/tree/nano3s-ixcanaan) branch.
+This fork carries Nano3s-MujinaKM, a Mujina build for the Canaan Avalon Nano 3S, with Stratum V2, multipool with failover, and global and per-chip manual tuning. The source is on the [`Nano3s-MujinaKM`](https://github.com/karpuzmining/mujina/tree/Nano3s-MujinaKM) branch.
 
 - Web flasher: [karpuzmining.com/flash](https://karpuzmining.com/flash). It flashes the Nano 3S over USB using WebUSB, so it works in Chromium-based browsers (Chrome, Edge, Brave).
-- Latest release: [v5.2.0-ixcanaan.14](https://github.com/karpuzmining/mujina/releases/latest). Each build has an OTA bundle (`.bin`) to upload from the dashboard Firmware page, and a full USB image (`.kdimg.gz`) for the flasher.
-- All releases: [Releases](https://github.com/karpuzmining/mujina/releases).
+- Latest release: [v5.2.0-Nano3s-MujinaKM.14](https://github.com/karpuzmining/mujina/releases/tag/v5.2.0-Nano3s-MujinaKM.14). Each build has an OTA bundle (`.bin`) to upload from the dashboard Firmware page, and a full USB image (`.kdimg.gz`) for the flasher.
+- All releases: [Releases](https://github.com/karpuzmining/mujina/releases). Earlier builds were published under the name ixcanaan and stay available there.
 
 ## IxTech Distribution — Repository Updates & Windows Bring-Up
 
