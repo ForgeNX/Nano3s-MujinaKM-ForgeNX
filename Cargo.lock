@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "mujina-miner"
-version = "5.2.0-Nano3s-MujinaKM.14"
+version = "5.2.0-Nano3s-MujinaKM.15-rc1"
 dependencies = [
  "anyhow",
  "async-trait",
