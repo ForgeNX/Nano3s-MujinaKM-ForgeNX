@@ -30,6 +30,6 @@
     }
   ],
   "site": {
-    "note": "sha256 and size describe the published .kdimg.gz bytes, which the /flash/ page and k230-flasher.js check. kdimg_sha256 and kdimg_size describe the unpacked image; pass them to flash() as kdimgSha256 and kdimgSize. Channel stays prerelease until the first hardware flash passes."
+    "note": "sha256 and size describe the published .kdimg.gz bytes, which the /flash/ page and k230-flasher.js check. kdimg_sha256 and kdimg_size describe the unpacked image; pass them to flash() as kdimgSha256 and kdimgSize. The first hardware flash passed on Dec 9, 2026, so KM.14 is on the stable channel."
   }
 }
