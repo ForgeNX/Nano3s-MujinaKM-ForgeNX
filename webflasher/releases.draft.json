@@ -6,11 +6,11 @@
   "releases": [
     {
       "version": "v5.2.0-Nano3s-MujinaKM.14",
-      "channel": "prerelease",
+      "channel": "stable",
       "published": "2026-12-09T00:35:19Z",
       "commit": "8e737ebde7bc2c0ea908fb943ac3ca1beec78e8e",
       "title": "Mujina v5.2.0-Nano3s-MujinaKM.14 full flash image (Nano 3S)",
-      "notes_md": "Full SPI-NAND image for a USB flash from the K230 BootROM. Flashing it erases the whole miner, including /data (Wi-Fi, pool settings and the unit's factory calibration). SSH stays closed until you add a key. The USB image has not been flashed on a real unit yet.",
+      "notes_md": "Full SPI-NAND image for a USB flash from the K230 BootROM. Flashing it erases the whole miner, including /data (Wi-Fi, pool settings and the unit's factory calibration). SSH stays closed until you add a key. The USB image was confirmed flashing via the web flasher (karpuzmining.com/flash) on a real Nano 3S on Dec 9, 2026.",
       "release_url": "https://github.com/karpuzmining/mujina/releases/tag/v5.2.0-Nano3s-MujinaKM.14",
       "assets": [
         {
