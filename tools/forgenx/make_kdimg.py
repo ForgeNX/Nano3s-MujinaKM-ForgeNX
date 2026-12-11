@@ -19,7 +19,9 @@ in his, filled to the same length with empty erase blocks as in his. Each rebuil
 back and compared file by file, and the finished image is checked with
 pack_nano3s_release.verify_release_image.
 
-Needs: python3 with Pillow, ubi_reader (pip), mtd-utils.
+Needs: python3 with Pillow, ubi_reader (pip), mtd-utils, and root: ubi_reader
+sets a file's owner before its mode, so as another user every file comes
+out without its permissions (and would go back in that way).
 
   python3 tools/forgenx/make_kdimg.py --base nano3s-mujinakm-v5.2.0-14.kdimg \\
       --minerd out/mujina-minerd --nano3s-ui out/nano3s_ui --fb-button out/fb_button \\
@@ -153,6 +155,9 @@ def rebuild_ubi(name, data, replace, work):
 
     run(["ubireader_extract_files", "-k", "-o", str(w / "orig"), str(src)])
     orig_root = volume_root(w / "orig")
+    # Ryan's files must have come out with their own modes (executables 755).
+    if not any(os.stat(orig_root / rel).st_mode & 0o111 for rel in replace):
+        raise SystemExit(f"{name}: extracted files lost their permissions (not run as root?)")
     new_root = w / "root"
     shutil.copytree(orig_root, new_root, symlinks=True)
     for rel, source in replace.items():
@@ -236,6 +241,8 @@ def main():
     ap.add_argument("--splash", required=True, help="240x240 power-on picture")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit("run as root (sudo): ubi_reader only keeps file permissions as root")
 
     header, parts = read_kdimg(a.base)
     byname = {p["name"]: p for p in parts}

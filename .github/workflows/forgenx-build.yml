@@ -148,10 +148,14 @@ jobs:
 
           VERSION=$(grep -m1 '^version' mujina-miner/Cargo.toml | cut -d'"' -f2)
           IMG="forgenx-nano3s-${VERSION}.kdimg"
-          python3 tools/forgenx/make_kdimg.py --base "$BASE/$BASE_KDIMG" \
+          # As root, like Ryan's own build: ubi_reader only keeps file
+          # permissions as root.
+          sudo env "PATH=$RUNNER_TEMP/venv/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            python3 tools/forgenx/make_kdimg.py --base "$BASE/$BASE_KDIMG" \
             --minerd out/mujina-minerd --nano3s-ui out/nano3s_ui --fb-button out/fb_button \
             --startup deploy/mujina_display_startup.sh \
             --splash nano3s_ui/tools/assets/forgenx-logo.png --out "out/$IMG"
+          sudo chown "$(id -u):$(id -g)" "out/$IMG"
           (cd out && sha256sum "$IMG" >> SHA256SUMS && gzip -9 "$IMG" && sha256sum "$IMG.gz" >> SHA256SUMS)
           {
             echo
