@@ -9,6 +9,19 @@
 # script only supervises the Linux-side processes.
 APP=/mntapp/release/linux/app
 
+# ForgeNX build: a USB Ethernet adapter (eth0, e.g. an ASIX AX88179 such as
+# the TP-Link UE306) in place of the Wi-Fi dongle works too. The kernel has
+# the driver, and the image's ifupdown/ifplugd already run DHCP on eth0;
+# these helpers let the steps below accept either link.
+iface_ip() {
+    ifconfig "$1" 2>/dev/null | grep 'inet addr:' | cut -d: -f2 | cut -d' ' -f1
+}
+net_ip() {
+    ip=$(iface_ip eth0)
+    [ -n "$ip" ] || ip=$(iface_ip wlan0)
+    echo "$ip"
+}
+
 # Ensure /tmp directory exists for transient runtime logs (RAM-based tmpfs).
 # Logging to /tmp prevents high-frequency wear on SPI NAND flash (/mntapp UBIFS).
 mkdir -p /tmp
@@ -41,8 +54,14 @@ fi
 # devices advertise as nan3s_XXXX right after Linux boots.
 # Speaks raw HCI/ATT directly (no BlueZ/D-Bus) via HCI_CHANNEL_USER.
 # Binary exits cleanly after 60s idle once wlan0 already has an IP address.
+# Not while Ethernet is up: ble_setup only checks wlan0, and would otherwise
+# advertise and put the Wi-Fi setup page on the screen of a wired miner.
 (
     while true; do
+        if [ -n "$(iface_ip eth0)" ]; then
+            sleep 30
+            continue
+        fi
         hciconfig hci0 down 2>/dev/null
         /data/ble_setup > /tmp/ble_setup.log 2>&1
         sleep 3
@@ -58,12 +77,12 @@ fi
 ) &
 
 # [4] Core 0 Miner daemon:
-# Gated on wlan0 acquiring an IP address and rtos_core IPC readiness.
+# Gated on wlan0 or eth0 acquiring an IP address and rtos_core IPC readiness.
 # Does not block UI, button, or BLE provisioning.
 (
-    # Wait for wlan0 IP address before starting miner daemon
+    # Wait for a wlan0 or eth0 IP address before starting miner daemon
     while true; do
-        ip=$(ifconfig wlan0 2>/dev/null | grep 'inet addr:' | cut -d: -f2 | cut -d' ' -f1)
+        ip=$(net_ip)
         if [ -n "$ip" ]; then
             if [ "$(cat /tmp/fb_page 2>/dev/null)" = "wifi-setup" ]; then
                 echo "nano3s" > /tmp/fb_page
@@ -107,8 +126,9 @@ fi
 # execute a full hardware reboot.
 #
 # GUARDS:
-# - Do NOT reboot if Wi-Fi is unprovisioned (user is onboarding via BLE).
-# - Do NOT reboot if wlan0 has no IP address yet.
+# - Do NOT reboot if Wi-Fi is unprovisioned (user is onboarding via BLE),
+#   unless the miner is on Ethernet.
+# - Do NOT reboot if neither wlan0 nor eth0 has an IP address yet.
 (
     ipc_blocked_counter=0
     while true; do
@@ -122,7 +142,8 @@ fi
 
         # Check provisioning state and network connectivity
         has_ssid=$(grep -E '^[[:space:]]*ssid=' /data/userconfig/wpa_supplicant.conf 2>/dev/null)
-        wlan_ip=$(ifconfig wlan0 2>/dev/null | grep 'inet addr:' | cut -d: -f2 | cut -d' ' -f1)
+        [ -n "$(iface_ip eth0)" ] && has_ssid=wired
+        wlan_ip=$(net_ip)
 
         # Only evaluate IPC stall if provisioned and on the network
         if [ -n "$has_ssid" ] && [ -n "$wlan_ip" ]; then

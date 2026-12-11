@@ -260,8 +260,10 @@ static ui_theme_t read_ui_theme(void) {
 
 /* ── Network lookups ──────────────────────────────────────────────────── */
 
-static int wlan_ip(char *out, size_t out_size) {
-    FILE *p = popen("ifconfig wlan0 2>/dev/null", "r");
+static int iface_ip(const char *iface, char *out, size_t out_size) {
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "ifconfig %s 2>/dev/null", iface);
+    FILE *p = popen(cmd, "r");
     if (!p) return 0;
     char buf[2048];
     size_t n = fread(buf, 1, sizeof(buf) - 1, p);
@@ -281,6 +283,17 @@ static int wlan_ip(char *out, size_t out_size) {
     memcpy(out, start, len);
     out[len] = '\0';
     return 1;
+}
+
+/* ForgeNX build: a USB Ethernet adapter (eth0) in the Nano's USB port
+ * works as well as Wi-Fi. Ethernet is shown first when both are up. */
+static int net_ip(char *out, size_t out_size, int *wired) {
+    if (iface_ip("eth0", out, out_size)) {
+        *wired = 1;
+        return 1;
+    }
+    *wired = 0;
+    return iface_ip("wlan0", out, out_size);
 }
 
 static int wlan_rssi_dbm(int *out_dbm) {
@@ -1007,14 +1020,16 @@ static void refresh_tuner_themed(ui_theme_t theme) {
 
 static void refresh_ip_themed(ui_theme_t theme) {
     char ip[32] = "";
-    int online = wlan_ip(ip, sizeof(ip));
+    int wired = 0;
+    int online = net_ip(ip, sizeof(ip), &wired);
     int rssi = -48;
-    int have_rssi = wlan_rssi_dbm(&rssi);
+    int have_rssi = wired ? 0 : wlan_rssi_dbm(&rssi);
 
     /* Map RSSI [-90..-30 dBm] to 1..6 signal segments */
     int sig_segs = 0;
     if (online) {
-        if (!have_rssi) sig_segs = 5;
+        if (wired) sig_segs = 6;
+        else if (!have_rssi) sig_segs = 5;
         else if (rssi >= -50) sig_segs = 6;
         else if (rssi >= -60) sig_segs = 5;
         else if (rssi >= -70) sig_segs = 4;
@@ -1023,7 +1038,8 @@ static void refresh_ip_themed(ui_theme_t theme) {
     }
 
     char rssi_buf[24], url_buf[48];
-    if (online && have_rssi) snprintf(rssi_buf, sizeof(rssi_buf), "%d dBm", rssi);
+    if (online && wired) snprintf(rssi_buf, sizeof(rssi_buf), "WIRED");
+    else if (online && have_rssi) snprintf(rssi_buf, sizeof(rssi_buf), "%d dBm", rssi);
     else if (online) snprintf(rssi_buf, sizeof(rssi_buf), "GOOD");
     else snprintf(rssi_buf, sizeof(rssi_buf), "-- dBm");
     if (online) snprintf(url_buf, sizeof(url_buf), "http://%s", ip);
@@ -1035,9 +1051,9 @@ static void refresh_ip_themed(ui_theme_t theme) {
         ui_draw_smooth_arc(107.0f, 305.0f, online ? 110.0f : 22.0f, 6.5f, COL_MIN_ROYAL, COL_MIN_SKY, 255);
 
         ui_fill_circle(71.0f, 65.5f, 2.8f, online ? COL_MIN_MINT : COL_MIN_HOT, 255);
-        draw_text_xy(&font_segoe_8, 79, 59, online ? "wlan0 \xe2\x80\xa2 Connected" : "wlan0 \xe2\x80\xa2 No WiFi", COL_MIN_INK);
+        draw_text_xy(&font_segoe_8, 79, 59, online ? (wired ? "eth0 \xe2\x80\xa2 Connected" : "wlan0 \xe2\x80\xa2 Connected") : "No network", COL_MIN_INK);
 
-        const char *ip_txt = online ? ip : "NO WIFI";
+        const char *ip_txt = online ? ip : "NO NETWORK";
         const ui_font_t *ipf = fit_font_or_fallback(&font_bahn_22, &font_bahn_13, 146, ip_txt);
         draw_text_centered(ipf, 120, 97, ip_txt, online ? COL_MIN_ROYAL : COL_MIN_HOT);
 
@@ -1051,7 +1067,7 @@ static void refresh_ip_themed(ui_theme_t theme) {
         ui_draw_radial_ticks(14, 315.0f, 90.0f, 106.0f, 103.0f, 111.0f, 3, online ? 14 : 2, COL_WHITE, COL_PARA_RED, -1, COL_PARA_DARK, 1.1f, 0.6f);
 
         ui_fill_rect(56, 57, 128, 15, online ? COL_WHITE : COL_PARA_RED);
-        draw_text_centered(&font_courier_8, 120, 60, online ? "[ WLAN0 : BOUND ]" : "[ NO WIFI LINK ]", COL_BLACK);
+        draw_text_centered(&font_courier_8, 120, 60, online ? (wired ? "[ ETH0 : BOUND ]" : "[ WLAN0 : BOUND ]") : "[ NO NET LINK ]", COL_BLACK);
 
         const char *ip_txt = online ? ip : "DISCONNECTED";
         const ui_font_t *ipf = fit_font_or_fallback(&font_courier_20, &font_courier_13, 148, ip_txt);
@@ -1078,7 +1094,7 @@ static void refresh_ip_themed(ui_theme_t theme) {
         uint16_t st_col = online ? COL_CYBER_GREEN : COL_HOT_RED;
         ui_draw_chamfer_pill(59, 57, 122, 16, online ? COL_CYBER_PILL : COL_CYBER_WARN, st_col);
         ui_fill_circle(68.0f, 65.0f, 2.6f, st_col, 255);
-        draw_text_xy(&font_space_8, 75, 60, online ? "WLAN0 // ONLINE" : "NO WIFI LINK", st_col);
+        draw_text_xy(&font_space_8, 75, 60, online ? (wired ? "ETH0 // ONLINE" : "WLAN0 // ONLINE") : "NO NET LINK", st_col);
 
         const char *ip_txt = online ? ip : "DISCONNECTED";
         const ui_font_t *ipf = fit_font_or_fallback(&font_orbitron_19, &font_orbitron_12, 146, ip_txt);
