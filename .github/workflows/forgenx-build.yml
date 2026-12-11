@@ -12,6 +12,11 @@
 # and Core 1 copies are left empty: an empty copy is skipped, and the Nano
 # keeps the ones from Karpuz Mining's release.
 #
+# It also makes a USB flash image: Karpuz Mining's release image with our
+# programs, startup script and power-on picture inside (tools/forgenx/
+# make_kdimg.py), for a Nano coming from other firmware, e.g. on Ethernet
+# where Ryan's own image wouldn't start the miner.
+#
 # Everything comes from public sources: Rust with the riscv64 standard
 # library, Ubuntu's riscv64 cross compiler, and Canaan's libipcmsg.a from
 # Kendryte's k230_sdk (pinned to a commit and checked by SHA-256).
@@ -33,6 +38,10 @@ env:
   TARGET: riscv64gc-unknown-linux-gnu
   K230_SDK_COMMIT: 8854ba6e41c13c442430a55b2eead453ec63afdf
   IPCMSG_SHA256: 1b5b18824d696c3d05c4b28c7a0c4465f646779b50ad6899e2c3543db50d5a6f
+  BASE_RELEASE: v5.2.0-Nano3s-MujinaKM.14
+  BASE_KDIMG: nano3s-mujinakm-v5.2.0-14.kdimg
+  BASE_KDIMG_GZ_SHA256: a3874ee2d549267a6074de13f666e8571a60ce4f88a0f15a2c3438e732eed76c
+  BASE_KDIMG_SHA256: e7bbb481daf2df4d4263df5f2a1a1331942135b5bdf95877ea8cb5e7fbd5c799
 
 jobs:
   build:
@@ -43,7 +52,7 @@ jobs:
       - name: Install the riscv64 cross compiler
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu pkg-config file
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu pkg-config file mtd-utils
 
       - name: Install Rust ${{ env.RUST_VERSION }} with the riscv64 target
         run: |
@@ -125,6 +134,33 @@ jobs:
           } > README.txt
           cat SHA256SUMS
 
+      - name: Make the USB flash image
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q ubi_reader==0.8.16 pillow==12.3.0
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          BASE="$RUNNER_TEMP/base"; mkdir -p "$BASE"
+          curl -fsSL -o "$BASE/$BASE_KDIMG.gz" \
+            "https://github.com/karpuzmining/mujina/releases/download/${BASE_RELEASE}/${BASE_KDIMG}.gz"
+          echo "${BASE_KDIMG_GZ_SHA256}  $BASE/$BASE_KDIMG.gz" | sha256sum -c -
+          gunzip "$BASE/$BASE_KDIMG.gz"
+          echo "${BASE_KDIMG_SHA256}  $BASE/$BASE_KDIMG" | sha256sum -c -
+
+          VERSION=$(grep -m1 '^version' mujina-miner/Cargo.toml | cut -d'"' -f2)
+          IMG="forgenx-nano3s-${VERSION}.kdimg"
+          python3 tools/forgenx/make_kdimg.py --base "$BASE/$BASE_KDIMG" \
+            --minerd out/mujina-minerd --nano3s-ui out/nano3s_ui --fb-button out/fb_button \
+            --startup deploy/mujina_display_startup.sh \
+            --splash nano3s_ui/tools/assets/forgenx-logo.png --out "out/$IMG"
+          (cd out && sha256sum "$IMG" >> SHA256SUMS && gzip -9 "$IMG" && sha256sum "$IMG.gz" >> SHA256SUMS)
+          {
+            echo
+            echo "New Nano, or coming from other firmware (any network, Ethernet included):"
+            echo "flash ${IMG}.gz over USB the same way as Karpuz Mining's release image."
+            echo "It wipes the Nano's settings: set the pool on its web page afterwards."
+          } >> out/README.txt
+          cat out/SHA256SUMS
+
       - uses: actions/upload-artifact@v4
         with:
           name: forgenx-firmware
@@ -137,4 +173,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file out/README.txt \
-            out/forgenx-update.bin out/SHA256SUMS
+            out/forgenx-update.bin out/forgenx-nano3s-*.kdimg.gz out/SHA256SUMS
