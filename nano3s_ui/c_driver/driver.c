@@ -2,6 +2,7 @@
 #include "lvgl.h"
 #include "btc_mask.h"
 #include "ui_assets.h"
+#include "forgenx_logo.h"
 #include "ui_fonts.h"
 #include "tinf.h"
 
@@ -703,7 +704,16 @@ static void uppercase_str(char *dst, size_t dst_sz, const char *src) {
 
 /* ── Theme-Synced Screens (Direct RGB565 High-Precision Renderer) ─────── */
 
+/* ForgeNX build: the logo page shows the ForgeNX logo, still, in every
+ * theme. Mujina's own animated splash is kept below for reference. */
 static void refresh_splash_themed(ui_theme_t theme, uint32_t ms) {
+    (void)theme;
+    (void)ms;
+    memcpy(ui_fb, bg_forgenx_logo, sizeof(ui_fb));
+    blit_ui_fb(ui_fb);
+}
+
+__attribute__((unused)) static void refresh_splash_mujina(ui_theme_t theme, uint32_t ms) {
     float t = (float)(ms % 120000u) * 0.001f;
     if (theme == THEME_MINIMAL) {
         memcpy(ui_fb, bg_splash_minimal, sizeof(ui_fb));
@@ -2222,11 +2232,13 @@ static void run_event_loop(void) {
         }
 
         if (pg == PG_SPLASH) {
-            refresh_splash_themed(theme, now);
+            /* A still picture: draw it once, then just watch for a page
+             * change (5 checks a second instead of 25 redraws). */
+            if (page_changed || theme != last_theme || was_lvgl) refresh_splash_themed(theme, now);
             strcpy(last_page, page);
             last_theme = theme;
             was_lvgl = 0;
-            usleep(ANIM_INTERVAL_MS * 1000); /* 25 FPS animated splash rings */
+            usleep(200 * 1000);
             continue;
         }
 

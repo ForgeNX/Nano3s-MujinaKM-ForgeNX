@@ -1,0 +1,129 @@
+# Builds the ForgeNX firmware files for the Avalon Nano 3S.
+#
+# Runs on every push to the ForgeNX branch and on demand (Actions > ForgeNX
+# build > Run workflow). The files come out as the run's "forgenx-firmware"
+# download. Pushing a tag that starts with "forgenx-" also makes a GitHub
+# release with them.
+#
+# Everything comes from public sources: Rust with the riscv64 standard
+# library, Ubuntu's riscv64 cross compiler, and Canaan's libipcmsg.a from
+# Kendryte's k230_sdk (pinned to a commit and checked by SHA-256).
+
+name: ForgeNX build
+
+on:
+  push:
+    branches: [ForgeNX]
+    tags: ["forgenx-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.94.0"
+  TARGET: riscv64gc-unknown-linux-gnu
+  K230_SDK_COMMIT: 8854ba6e41c13c442430a55b2eead453ec63afdf
+  IPCMSG_SHA256: 1b5b18824d696c3d05c4b28c7a0c4465f646779b50ad6899e2c3543db50d5a6f
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the riscv64 cross compiler
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu pkg-config file
+
+      - name: Install Rust ${{ env.RUST_VERSION }} with the riscv64 target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          rustup default "$RUST_VERSION"
+          rustc --version
+
+      - name: Fetch Canaan's libipcmsg.a (Linux side)
+        run: |
+          mkdir -p rtos_core/vendor/sdk_libs
+          curl -fsSL -o rtos_core/vendor/sdk_libs/libipcmsg.a \
+            "https://raw.githubusercontent.com/kendryte/k230_sdk/${K230_SDK_COMMIT}/src/common/cdk/user/component/ipcmsg/host/lib/libipcmsg.a"
+          echo "${IPCMSG_SHA256}  rtos_core/vendor/sdk_libs/libipcmsg.a" | sha256sum -c -
+
+      - name: Make the libudev stand-in
+        # The Nano never enumerates USB boards, so libudev is a stub that
+        # always reports "not available" (see libudev_stub.c).
+        run: |
+          STUB="$RUNNER_TEMP/udev"
+          mkdir -p "$STUB/pkgconfig"
+          riscv64-linux-gnu-gcc -O2 -c libudev_stub.c -o "$STUB/udev_stub.o"
+          riscv64-linux-gnu-ar rcs "$STUB/libudev.a" "$STUB/udev_stub.o"
+          printf 'libdir=%s\nName: libudev\nDescription: stub\nVersion: 252\nLibs: -L${libdir} -ludev\nCflags:\n' "$STUB" > "$STUB/pkgconfig/libudev.pc"
+          echo "UDEV_STUB=$STUB" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+          CC_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-gcc
+          AR_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-ar
+          CFLAGS_riscv64gc_unknown_linux_gnu: "-march=rv64gc -mabi=lp64d"
+          PKG_CONFIG_ALLOW_CROSS: "1"
+        run: |
+          export PKG_CONFIG_PATH="$UDEV_STUB/pkgconfig"
+          export RUSTFLAGS="-C target-feature=+crt-static -C target-cpu=generic-rv64 -L $UDEV_STUB"
+          OUT="$PWD/out"; mkdir -p "$OUT"
+
+          (cd nano3s_ui && cargo build --release --target "$TARGET")
+          riscv64-linux-gnu-strip --strip-all -o "$OUT/nano3s_ui" "nano3s_ui/target/$TARGET/release/nano3s_ui"
+
+          (cd fb_hijack && cargo build --release --target "$TARGET" --bin fb_button)
+          riscv64-linux-gnu-strip --strip-all -o "$OUT/fb_button" "fb_hijack/target/$TARGET/release/fb_button"
+
+          cargo build --locked --release --target "$TARGET" -p mujina-miner --features nano3s --bin mujina-minerd
+          riscv64-linux-gnu-strip --strip-all -o "$OUT/mujina-minerd" "target/$TARGET/release/mujina-minerd"
+
+      - name: Check the binaries
+        run: |
+          cd out
+          for b in mujina-minerd nano3s_ui fb_button; do
+            file "$b"
+            file "$b" | grep -q "RISC-V" || { echo "$b is not a RISC-V binary"; exit 1; }
+            file "$b" | grep -Eq "statically linked|static-pie" || { echo "$b is not static"; exit 1; }
+          done
+          strings mujina-minerd | grep -q nano3s_ipc_ || { echo "mujina-minerd was built without the nano3s feature"; exit 1; }
+          strings mujina-minerd | grep -q "ForgeNX" || { echo "mujina-minerd is missing the ForgeNX version"; exit 1; }
+
+      - name: Pack the upload files
+        run: |
+          cd out
+          VERSION=$(grep -m1 '^version' ../mujina-miner/Cargo.toml | cut -d'"' -f2)
+          # Step 1, from any Mujina build: the miner program only (MJBUNDL1).
+          python3 ../rtos_core/tools/pack_firmware_bundle.py --out forgenx-step1-miner.bin --mujina-minerd mujina-minerd
+          # Step 2, once the ForgeNX miner is running: miner, screen and button (MJBUNDL2).
+          python3 ../rtos_core/tools/pack_firmware_bundle.py --out forgenx-full.bin \
+            --mujina-minerd mujina-minerd --nano3s-ui nano3s_ui --fb-button fb_button
+          sha256sum forgenx-step1-miner.bin forgenx-full.bin mujina-minerd nano3s_ui fb_button > SHA256SUMS
+          {
+            echo "ForgeNX build ${VERSION}"
+            echo "Source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+            echo
+            echo "First time on a Nano running another Mujina build: upload forgenx-step1-miner.bin"
+            echo "on its Firmware page, wait for it to restart, then upload forgenx-full.bin."
+            echo "Already on the ForgeNX build: upload forgenx-full.bin."
+          } > README.txt
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forgenx-firmware
+          path: out/*
+          if-no-files-found: error
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/forgenx-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file out/README.txt \
+            out/forgenx-step1-miner.bin out/forgenx-full.bin out/SHA256SUMS

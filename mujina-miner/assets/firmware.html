@@ -302,7 +302,7 @@
 
   <div class="sec">Update Firmware<span class="sec-sub">one bundle file, one reboot</span></div>
   <div class="card">
-    <p class="hint">Build the bundle on the command line with <code>rtos_core/tools/pack_firmware_bundle.py</code> (either or both of <code>--mujina-minerd</code> / <code>--harness</code>), then pick the resulting <code>.bin</code> file here. Only a file starting with the <code>MJBUNDL1</code> bundle header is accepted.</p>
+    <p class="hint">Build the bundle on the command line with <code>rtos_core/tools/pack_firmware_bundle.py</code> (any of <code>--mujina-minerd</code>, <code>--harness</code>, <code>--nano3s-ui</code> for the screen and <code>--fb-button</code> for the front button), then pick the resulting <code>.bin</code> file here. A file starting with the <code>MJBUNDL1</code> header (miner and harness) or <code>MJBUNDL2</code> (also the screen and button programs) is accepted.</p>
     <div class="filerow">
       <input type="file" id="bundleFile" accept=".bin">
       <button class="btn danger" id="uploadBundle">Upload &amp; Apply</button>
@@ -314,7 +314,11 @@
   <div class="sec">About<span class="sec-sub">credits &amp; licence</span></div>
   <div class="card">
     <p class="hint" style="margin:0">
-      Mujina Nano3s-MujinaKM build for the Avalon Nano 3S. Based on the IX Tech fork of Mujina,
+      ForgeNX build of Mujina for the Avalon Nano 3S,
+      <a href="https://github.com/ForgeNX/Nano3s-MujinaKM-ForgeNX" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:underline">github.com/ForgeNX/Nano3s-MujinaKM-ForgeNX</a>:
+      Karpuz Mining's Nano3s-MujinaKM build,
+      <a href="https://github.com/karpuzmining/mujina" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:underline">github.com/karpuzmining/mujina</a>,
+      with night mode, a password for changes and the ForgeNX logo added. Nano3s-MujinaKM is based on the IX Tech fork of Mujina,
       <a href="https://github.com/IxTechCrypto/mujina" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:underline">github.com/IxTechCrypto/mujina</a>,
       itself a fork of
       <a href="https://github.com/256foundation/mujina" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:underline">256foundation/mujina</a>.
