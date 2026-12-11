@@ -1703,6 +1703,13 @@ fn firmware_target_path(target: &str) -> Option<(PathBuf, PathBuf)> {
             PathBuf::from("/mntapp/release/linux/app/mujina_test_harness"),
             PathBuf::from("/mntapp"),
         )),
+        // The screen and front-button programs, where
+        // deploy/mujina_display_startup.sh runs them from.
+        "nano3s_ui" => Some((PathBuf::from("/data/nano3s_ui"), PathBuf::from("/data"))),
+        "fb_button" => Some((
+            PathBuf::from("/mntapp/release/linux/app/fb_button"),
+            PathBuf::from("/mntapp"),
+        )),
         _ => None,
     }
 }
@@ -1711,7 +1718,7 @@ fn firmware_target_path(target: &str) -> Option<(PathBuf, PathBuf)> {
 /// interrupted or OOM-killed OTA upload so they don't consume `/data` or
 /// `/mntapp` space on subsequent boots.
 pub(crate) fn cleanup_stale_staged_firmware() {
-    for target in ["mujina-minerd", "harness"] {
+    for target in BUNDLE_V2_TARGETS {
         if let Some((live_path, _)) = firmware_target_path(target) {
             let staged_path = staged_firmware_path(&live_path);
             match std::fs::remove_file(&staged_path) {
@@ -2138,7 +2145,9 @@ where
     let Some((live_path, mount_point)) = resolve_target(&target) else {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("unknown target {target:?} (want \"mujina-minerd\" or \"harness\")"),
+            format!(
+                "unknown target {target:?} (want \"mujina-minerd\", \"harness\", \"nano3s_ui\" or \"fb_button\")"
+            ),
         ));
     };
 
@@ -2215,11 +2224,11 @@ where
     }
 
     validator.finish()?;
-    let target_label: &'static str = if target == "mujina-minerd" {
-        "mujina-minerd"
-    } else {
-        "harness"
-    };
+    let target_label: &'static str = BUNDLE_V2_TARGETS
+        .iter()
+        .copied()
+        .find(|t| *t == target)
+        .unwrap_or("harness");
     finalize_staged_file_async(target_label, file, staged_path.clone()).await?;
     swap_staged_files_async(vec![(target.clone(), live_path, staged_path)]).await?;
     guard.defuse();
@@ -2261,7 +2270,14 @@ fn schedule_reboot() {
 /// bundle only needs to touch one binary if that's all the caller wants
 /// to change, while still going through the single-reboot bundle path).
 /// See `pack_firmware_bundle.py` for the matching packer.
+///
+/// `b"MJBUNDL2"` is the same, with two more sections after those:
+/// `nano3s_ui` (the screen) and `fb_button` (the front button), so one
+/// upload can update everything the web page can reach.
 const BUNDLE_MAGIC: &[u8; 8] = b"MJBUNDL1";
+const BUNDLE_MAGIC_V2: &[u8; 8] = b"MJBUNDL2";
+const BUNDLE_V1_TARGETS: [&str; 2] = ["mujina-minerd", "harness"];
+const BUNDLE_V2_TARGETS: [&str; 4] = ["mujina-minerd", "harness", "nano3s_ui", "fb_button"];
 
 /// Upload one file that updates mujina-minerd and/or the harness in a
 /// single reboot, instead of running the single-target endpoint twice
@@ -2316,16 +2332,23 @@ where
     let mut reader = StreamReader::new(body.into_data_stream());
 
     let mut magic = [0u8; 8];
-    if !reader.read_exact_or_eof(&mut magic).await? || &magic != BUNDLE_MAGIC {
-        return Err(bad(
-            "bad magic (expected \"MJBUNDL1\") -- build the bundle with pack_firmware_bundle.py, don't concatenate the binaries by hand",
-        ));
+    if !reader.read_exact_or_eof(&mut magic).await? {
+        return Err(bad("bad magic (expected \"MJBUNDL1\" or \"MJBUNDL2\") -- file is empty"));
     }
+    let targets: &[&'static str] = if &magic == BUNDLE_MAGIC {
+        &BUNDLE_V1_TARGETS
+    } else if &magic == BUNDLE_MAGIC_V2 {
+        &BUNDLE_V2_TARGETS
+    } else {
+        return Err(bad(
+            "bad magic (expected \"MJBUNDL1\" or \"MJBUNDL2\") -- build the bundle with pack_firmware_bundle.py, don't concatenate the binaries by hand",
+        ));
+    };
 
     let mut guard = StagedCleanupGuard::new();
     let mut staged: Vec<(&'static str, PathBuf, PathBuf)> = Vec::new();
 
-    for target in ["mujina-minerd", "harness"] {
+    for &target in targets {
         let mut len_bytes = [0u8; 4];
         if !reader.read_exact_or_eof(&mut len_bytes).await? {
             return Err(bad("truncated -- missing a length field"));
@@ -2397,11 +2420,11 @@ where
     }
 
     if staged.is_empty() {
-        return Err(bad("both sections empty -- nothing to apply"));
+        return Err(bad("every section empty -- nothing to apply"));
     }
 
     if reader.next_chunk().await?.is_some() {
-        return Err(bad("trailing bytes after section 2"));
+        return Err(bad("trailing bytes after the last section"));
     }
 
     let swap_pairs = staged
@@ -2890,6 +2913,7 @@ mod tests {
             move |target| match target {
                 "mujina-minerd" => Some((self.minerd_live(), self.path.clone())),
                 "harness" => Some((self.harness_live(), self.path.clone())),
+                "nano3s_ui" | "fb_button" => Some((self.path.join(target), self.path.clone())),
                 _ => None,
             }
         }
@@ -2989,6 +3013,79 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o755);
         }
+    }
+
+    fn make_bundle_v2(sections: [Option<&[u8]>; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(BUNDLE_MAGIC_V2);
+        for sec in sections {
+            let data = sec.unwrap_or(&[]);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn v2_bundle_updates_the_screen_and_button_programs() {
+        let dir = TestTempDir::new("v2_bundle");
+        let minerd = make_elf(FIRMWARE_MIN_UPLOAD_BYTES, Some((b"nano3s_ipc_send", 1024)));
+        let ui = make_elf(FIRMWARE_MIN_UPLOAD_BYTES + 7, None);
+        let button = make_elf(FIRMWARE_MIN_UPLOAD_BYTES + 9, None);
+        let bundle = make_bundle_v2([Some(&minerd), None, Some(&ui), Some(&button)]);
+
+        let rebooted = AtomicBool::new(false);
+        let res = handle_firmware_bundle_with(
+            chunked_body(bundle, 4096),
+            &tokio::sync::Mutex::new(()),
+            &dir.resolver(),
+            &|_| Some(256 * 1024 * 1024),
+            || rebooted.store(true, Ordering::SeqCst),
+        )
+        .await
+        .expect("v2 bundle should succeed");
+
+        assert_eq!(res.0.applied, vec!["mujina-minerd", "nano3s_ui", "fb_button"]);
+        assert!(rebooted.load(Ordering::SeqCst));
+        assert_eq!(std::fs::read(dir.minerd_live()).unwrap(), minerd);
+        assert_eq!(std::fs::read(dir.path.join("nano3s_ui")).unwrap(), ui);
+        assert_eq!(std::fs::read(dir.path.join("fb_button")).unwrap(), button);
+        assert!(!dir.harness_live().exists());
+    }
+
+    #[tokio::test]
+    async fn v2_bundle_screen_program_must_be_an_elf() {
+        let dir = TestTempDir::new("v2_bad_ui");
+        let mut ui = make_elf(FIRMWARE_MIN_UPLOAD_BYTES, None);
+        ui[..4].copy_from_slice(b"PK\x03\x04");
+        let bundle = make_bundle_v2([None, None, Some(&ui), None]);
+        let err = handle_firmware_bundle_with(
+            chunked_body(bundle, 4096),
+            &tokio::sync::Mutex::new(()),
+            &dir.resolver(),
+            &|_| Some(256 * 1024 * 1024),
+            || panic!("must not reboot"),
+        )
+        .await
+        .expect_err("a non-ELF screen program is refused");
+        assert!(err.1.contains("nano3s_ui"), "unexpected msg: {}", err.1);
+        assert!(!dir.path.join("nano3s_ui").exists());
+    }
+
+    #[test]
+    fn the_screen_and_button_programs_resolve_to_their_run_paths() {
+        assert_eq!(
+            firmware_target_path("nano3s_ui"),
+            Some((PathBuf::from("/data/nano3s_ui"), PathBuf::from("/data")))
+        );
+        assert_eq!(
+            firmware_target_path("fb_button"),
+            Some((
+                PathBuf::from("/mntapp/release/linux/app/fb_button"),
+                PathBuf::from("/mntapp")
+            ))
+        );
+        assert_eq!(firmware_target_path("ble_setup"), None);
     }
 
     #[tokio::test]
