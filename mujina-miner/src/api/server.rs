@@ -6,7 +6,7 @@ use anyhow::Result;
 use axum::{
     Router,
     extract::{Request, State},
-    http::{Method, StatusCode, header::AUTHORIZATION},
+    http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing,
@@ -84,28 +84,20 @@ pub(crate) fn load_api_token() -> Option<Arc<str>> {
         .map(Arc::from)
 }
 
-/// With a token configured, every request other than GET/HEAD/OPTIONS must
-/// carry `Authorization: Bearer <token>`. Reads stay open.
-async fn require_token(State(token): State<Option<Arc<str>>>, req: Request, next: Next) -> Response {
+/// With an API token configured or a password set (see [`super::auth`]),
+/// every request other than GET/HEAD/OPTIONS must carry
+/// `Authorization: Bearer <credential>`. Reads stay open, and the login and
+/// password endpoints check for themselves.
+async fn require_token(State(auth): State<Arc<super::auth::Auth>>, req: Request, next: Next) -> Response {
     let read = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    let Some(expected) = token.filter(|_| !read) else {
+    if read || !auth.required() || super::auth::is_auth_route(req.uri().path()) {
         return next.run(req).await;
-    };
-    let given = req
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    if given.is_some_and(|g| ct_eq(g.as_bytes(), expected.as_bytes())) {
+    }
+    if super::auth::bearer(req.headers()).is_some_and(|b| auth.allows(b)) {
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, "API token required").into_response()
     }
-}
-
-/// Byte comparison whose time doesn't depend on where the inputs differ.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Start the API server.
@@ -142,6 +134,9 @@ pub async fn serve(
     if api_token.is_some() {
         info!("API token set: writes require Authorization: Bearer <token>.");
     }
+    if super::auth::Auth::load(None, super::auth::Auth::default_path()).password_set() {
+        info!("Password set: changes require logging in.");
+    }
     let app = build_router(
         miner_telemetry_rx,
         board_registry,
@@ -155,11 +150,11 @@ pub async fn serve(
 
     info!(url = %format!("http://{}", actual_addr), "API server listening.");
 
-    // Warn if binding to non-localhost addresses
-    if !actual_addr.ip().is_loopback() {
+    // Warn if binding to non-localhost addresses with nothing guarding changes
+    if !actual_addr.ip().is_loopback() && api_token_or_password_missing() {
         warn!(
             "API server is bound to a non-localhost address ({}). \
-             This exposes the API to the network without authentication.",
+             Changes are open to the network: set a password on the dashboard (Display) or an API token.",
             actual_addr.ip()
         );
     }
@@ -174,12 +169,30 @@ pub async fn serve(
     Ok(())
 }
 
+/// Whether changes are open to anyone (no API token, no password).
+fn api_token_or_password_missing() -> bool {
+    !super::auth::Auth::load(load_api_token(), super::auth::Auth::default_path()).required()
+}
+
 /// Build the application router with all API routes.
 pub(crate) fn build_router(
     miner_telemetry_rx: watch::Receiver<MinerTelemetry>,
     board_registry: Arc<Mutex<BoardRegistry>>,
     scheduler_cmd_tx: mpsc::Sender<SchedulerCommand>,
     api_token: Option<Arc<str>>,
+    pool_reload_tx: mpsc::Sender<Vec<crate::pool_config::PoolEntry>>,
+) -> Router {
+    let auth = super::auth::Auth::load(api_token, super::auth::Auth::default_path());
+    build_router_with_auth(miner_telemetry_rx, board_registry, scheduler_cmd_tx, auth, pool_reload_tx)
+}
+
+/// [`build_router`] with the change check given (tests use their own
+/// password file).
+pub(crate) fn build_router_with_auth(
+    miner_telemetry_rx: watch::Receiver<MinerTelemetry>,
+    board_registry: Arc<Mutex<BoardRegistry>>,
+    scheduler_cmd_tx: mpsc::Sender<SchedulerCommand>,
+    auth: Arc<super::auth::Auth>,
     pool_reload_tx: mpsc::Sender<Vec<crate::pool_config::PoolEntry>>,
 ) -> Router {
     let state = SharedState {
@@ -202,7 +215,8 @@ pub(crate) fn build_router(
         .route("/api", routing::get(Redirect::permanent("/swagger-ui")))
         .merge(dashboard_router)
         .merge(SwaggerUi::new("/swagger-ui").url("/api/v0/openapi.json", api))
-        .layer(middleware::from_fn_with_state(api_token, require_token))
+        .merge(super::auth::routes(auth.clone()))
+        .layer(middleware::from_fn_with_state(auth, require_token))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::TRACE))
@@ -217,6 +231,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::api::auth::ct_eq;
     use crate::api::commands::SchedulerCommand;
     use crate::api::registry::BoardRegistration;
     use crate::api_client::types::{BoardTelemetry, SourceTelemetry};
@@ -304,6 +319,62 @@ mod tests {
     async fn writes_stay_open_without_a_token() {
         let app = build_test_router(MinerTelemetry::default(), vec![]).router;
         assert_ne!(patch_status(app, "/api/v0/miner", None).await, http::StatusCode::UNAUTHORIZED);
+    }
+
+    async fn post(app: Router, uri: &str, body: &str, auth: Option<&str>) -> (http::StatusCode, String) {
+        let mut req = Request::builder().method("POST").uri(uri).header("content-type", "application/json");
+        if let Some(a) = auth {
+            req = req.header("authorization", a);
+        }
+        let resp = app.oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_password_set_from_the_dashboard_guards_changes() {
+        let dir = std::env::temp_dir().join(format!("mujina-srv-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let auth = crate::api::auth::Auth::load(None, dir.join("api_password"));
+        let (_miner_tx, miner_rx) = watch::channel(MinerTelemetry::default());
+        let (cmd_tx, _cmd_rx) = mpsc::channel::<SchedulerCommand>(16);
+        let (pool_tx, _pool_rx) = mpsc::channel(4);
+        let registry = Arc::new(Mutex::new(BoardRegistry::new()));
+        let app = || {
+            build_router_with_auth(miner_rx.clone(), registry.clone(), cmd_tx.clone(), auth.clone(), pool_tx.clone())
+        };
+
+        // Open until a password is set; the first one needs nothing.
+        assert_ne!(patch_status(app(), "/api/v0/miner", None).await, http::StatusCode::UNAUTHORIZED);
+        let (status, _) = post(app(), "/api/v0/auth/password", r#"{"new":"night-owl-77"}"#, None).await;
+        assert_eq!(status, http::StatusCode::OK);
+        let (_, body) = get(app(), "/api/v0/auth").await;
+        assert!(body.contains(r#""password_set":true"#), "{body}");
+
+        // Now changes need it.
+        assert_eq!(patch_status(app(), "/api/v0/miner", None).await, http::StatusCode::UNAUTHORIZED);
+        let (status, _) = post(app(), "/api/v0/auth/login", r#"{"password":"wrong-one"}"#, None).await;
+        assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+        let (status, body) = post(app(), "/api/v0/auth/login", r#"{"password":"night-owl-77"}"#, None).await;
+        assert_eq!(status, http::StatusCode::OK);
+        let token = serde_json::from_str::<serde_json::Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
+        let session = format!("Bearer {token}");
+        assert_ne!(patch_status(app(), "/api/v0/miner", Some(&session)).await, http::StatusCode::UNAUTHORIZED);
+        assert_ne!(
+            patch_status(app(), "/api/v0/miner", Some("Bearer night-owl-77")).await,
+            http::StatusCode::UNAUTHORIZED,
+            "the password itself, for tools"
+        );
+
+        // Changing it needs the current one; a session alone isn't enough.
+        let (status, _) = post(app(), "/api/v0/auth/password", r#"{"new":"another-pass"}"#, Some(&session)).await;
+        assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+        let (status, _) =
+            post(app(), "/api/v0/auth/password", r#"{"current":"night-owl-77","new":"another-pass"}"#, None).await;
+        assert_eq!(status, http::StatusCode::OK);
+        assert_eq!(patch_status(app(), "/api/v0/miner", Some(&session)).await, http::StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

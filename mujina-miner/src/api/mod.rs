@@ -5,6 +5,7 @@
 //! require authentication for local access.
 
 pub mod commands;
+mod auth;
 mod dashboard;
 mod registry;
 mod server;
