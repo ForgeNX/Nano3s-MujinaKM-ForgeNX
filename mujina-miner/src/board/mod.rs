@@ -14,6 +14,7 @@ pub(crate) mod nano3s_chip_tuner;
 pub(crate) mod nano3s_chip_station;
 pub(crate) mod nano3s_chain_stall;
 pub(crate) mod nano3s_dead_chip;
+pub(crate) mod nano3s_night;
 #[cfg(test)]
 pub(crate) mod nano3s_chain_sim;
 pub mod pattern;

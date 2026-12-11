@@ -82,6 +82,9 @@ fn toggle_page() {
             }
         }
         "custom" => "mujina-logo",
+        // Night mode's blank screen: a press wakes it to the summary (the
+        // lights stay off until night mode is turned off).
+        "off" => "nano3s",
         _ => "mujina-logo",
     };
     if let Err(e) = fs::write(PAGE_FILE, format!("{next}\n")) {

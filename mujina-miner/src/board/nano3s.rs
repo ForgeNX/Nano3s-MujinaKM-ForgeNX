@@ -2709,6 +2709,7 @@ fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
         "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "plasma" | "pizza" | "wifi-setup" | "doom" | "custom"
+            | "off"
     )
 }
 
@@ -2771,6 +2772,51 @@ pub(crate) fn write_display_command(
         custom: Some(crate::board::nano3s_display_image::info()),
         overlay: Some(crate::board::nano3s_display_image::Overlay::load()),
     })
+}
+
+/// Night mode's view of the board: the screen page through
+/// [`write_display_command`] (so it is saved for the next boot), the lights
+/// through [`write_led_command`], and [`super::nano3s_night::NIGHT_CONF_PATH`].
+struct BoardNight;
+
+impl super::nano3s_night::NightIo for BoardNight {
+    fn page(&self) -> String {
+        std::fs::read_to_string(FB_PAGE_PATH).unwrap_or_default().trim().to_string()
+    }
+    fn set_page(&mut self, page: &str) -> Result<(), String> {
+        write_display_command(None, Some(page.to_string())).map(|_| ()).map_err(|e| match e {
+            DisplayError::BadRequest(m) | DisplayError::Io(m) => m,
+        })
+    }
+    fn effect(&self) -> String {
+        get_led_state().effect
+    }
+    fn set_effect(&mut self, effect: &str) -> Result<(), String> {
+        write_led_command(Some(effect.to_string()), None, None, None)
+    }
+    fn load(&self) -> Option<String> {
+        std::fs::read_to_string(super::nano3s_night::NIGHT_CONF_PATH).ok()
+    }
+    fn store(&mut self, conf: &str) -> Result<(), String> {
+        atomic_write_file(std::path::Path::new(super::nano3s_night::NIGHT_CONF_PATH), conf)
+    }
+    fn clear(&mut self) {
+        let _ = std::fs::remove_file(super::nano3s_night::NIGHT_CONF_PATH);
+    }
+}
+
+static NIGHT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Night mode now (`GET /api/v0/night`).
+pub(crate) fn get_night() -> super::nano3s_night::NightState {
+    let _g = NIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    super::nano3s_night::state(&BoardNight)
+}
+
+/// Turns night mode on or off (`PATCH /api/v0/night`).
+pub(crate) fn set_night(on: bool) -> Result<super::nano3s_night::NightState, String> {
+    let _g = NIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    super::nano3s_night::set(&mut BoardNight, on)
 }
 
 pub(crate) fn get_display_state() -> crate::api_client::types::DisplayState {

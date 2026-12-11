@@ -6,6 +6,7 @@
 #include "tinf.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -2081,7 +2082,8 @@ typedef enum {
     PG_PLASMA,
     PG_DOOM,
     PG_WIFI_SETUP,
-    PG_CUSTOM
+    PG_CUSTOM,
+    PG_OFF
 } page_t;
 
 static page_t parse_page(const char *s) {
@@ -2098,8 +2100,53 @@ static page_t parse_page(const char *s) {
     if (strcmp(s, "wifi-setup") == 0) return PG_WIFI_SETUP;
     if (strcmp(s, "doom") == 0) return PG_DOOM;
     if (strcmp(s, "custom") == 0) return PG_CUSTOM;
+    if (strcmp(s, "off") == 0) return PG_OFF;
     /* Diagnostics (nano3s-diag) removed; unrecognized names default to Splash */
     return PG_SPLASH;
+}
+
+/* ── Screen off (the "off" page: night mode) ─────────────────────────── */
+
+static int write_sysfs(const char *path, const char *value) {
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    ssize_t n = write(fd, value, strlen(value));
+    close(fd);
+    return n == (ssize_t)strlen(value) ? 0 : -1;
+}
+
+/* The panel's backlight. A kernel backlight device is used when there is one
+ * (bl_power 0 on, 4 off); otherwise GPIO 25, which switches the Nano 3S's
+ * backlight on Canaan's board (canaan_sdk_for_linux apps/miner/hal/board/
+ * board_nano3s.h BACKLIGHT_GPIO, hal/ui/ui_backlight.c). The GPIO's direction
+ * is written as "high"/"low", which sets the output and its level in one go,
+ * so turning it on never flickers it off first. It starts assumed on and is
+ * only touched when the screen goes off and comes back. */
+static void set_backlight(int on) {
+    static int state = 1;
+    if (state == on) return;
+    state = on;
+    int done = 0;
+    DIR *d = opendir("/sys/class/backlight");
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            char path[320];
+            snprintf(path, sizeof path, "/sys/class/backlight/%s/bl_power", e->d_name);
+            if (write_sysfs(path, on ? "0" : "4") == 0) done = 1;
+        }
+        closedir(d);
+    }
+    if (!done) {
+        if (access("/sys/class/gpio/gpio25", F_OK) != 0) {
+            write_sysfs("/sys/class/gpio/export", "25");
+        }
+        done = write_sysfs("/sys/class/gpio/gpio25/direction", on ? "high" : "low") == 0;
+    }
+    if (!done) {
+        fprintf(stderr, "nano3s_ui: couldn't switch the backlight %s (the screen is black)\n", on ? "on" : "off");
+    }
 }
 
 static void run_event_loop(void) {
@@ -2137,6 +2184,20 @@ static void run_event_loop(void) {
         }
         int page_changed = strcmp(page, last_page) != 0;
         int theme_changed = (theme != last_theme);
+
+        if (pg == PG_OFF) {
+            if (page_changed) {
+                memset(ui_fb, 0, sizeof(ui_fb));
+                blit_ui_fb(ui_fb);
+            }
+            set_backlight(0);
+            strcpy(last_page, page);
+            last_theme = theme;
+            was_lvgl = 0;
+            usleep(POLL_INTERVAL_MS * 1000);
+            continue;
+        }
+        set_backlight(1);
 
         if (was_doom && pg != PG_DOOM) {
             silence_buzzer();

@@ -72,6 +72,7 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(patch_board_pause))
         .routes(routes!(get_board_led, patch_board_led))
         .routes(routes!(get_display, patch_display))
+        .routes(routes!(get_night, patch_night))
         .routes(routes!(put_display_image, delete_display_image))
         .routes(routes!(post_reboot))
         .routes(routes!(get_pool, patch_pool))
@@ -2753,6 +2754,57 @@ async fn patch_display(
                     StatusCode::INTERNAL_SERVER_ERROR
                 }
             })
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        let _ = req;
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Night mode: the front lights and the screen, on or off as one.
+#[utoipa::path(
+    get,
+    path = "/night",
+    tag = "miner",
+    responses(
+        (status = OK, description = "Night mode now", body = crate::board::nano3s_night::NightState),
+        (status = NOT_IMPLEMENTED, description = "No night mode in this build"),
+    ),
+)]
+async fn get_night() -> Result<Json<crate::board::nano3s_night::NightState>, StatusCode> {
+    #[cfg(feature = "nano3s")]
+    {
+        Ok(Json(crate::board::nano3s::get_night()))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Turn night mode on (lights off, screen off and its backlight with it) or
+/// off (both put back as they were). Survives a restart.
+#[utoipa::path(
+    patch,
+    path = "/night",
+    tag = "miner",
+    request_body = crate::board::nano3s_night::NightRequest,
+    responses(
+        (status = OK, description = "Night mode set", body = crate::board::nano3s_night::NightState),
+        (status = INTERNAL_SERVER_ERROR, description = "The lights or the screen could not be set"),
+        (status = NOT_IMPLEMENTED, description = "No night mode in this build"),
+    ),
+)]
+async fn patch_night(
+    Json(req): Json<crate::board::nano3s_night::NightRequest>,
+) -> Result<Json<crate::board::nano3s_night::NightState>, StatusCode> {
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::set_night(req.on).map(Json).map_err(|e| {
+            eprintln!("[api/night] {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
     }
     #[cfg(not(feature = "nano3s"))]
     {

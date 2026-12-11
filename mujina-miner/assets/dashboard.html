@@ -1383,7 +1383,17 @@
     <div class="sheet">
       <button type="button" class="btn sheetclose" data-close="1">Close</button>
       <h2>Display</h2>
-      <div class="sec">Theme<span class="sec-sub">synced with unit LCD</span></div>
+      <div class="sec">Night Mode<span class="sec-sub">front lights and screen off</span></div>
+      <div class="card" style="max-width:560px">
+        <div class="row">
+          <label for="nightMode">Night mode</label>
+          <input type="checkbox" id="nightMode">
+        </div>
+        <div style="font-size:12px;color:var(--dim);margin-top:6px">Turns the front lights and the screen off, and puts both back when turned off. The front button wakes the screen; the lights stay off until night mode is turned off.</div>
+        <div id="nightMsg" class="msg" style="margin-top:8px"></div>
+      </div>
+
+      <div class="sec" style="margin-top:16px">Theme<span class="sec-sub">synced with unit LCD</span></div>
       <div class="card" style="max-width:560px">
         <div class="row">
           <label for="uitheme">Visual Theme</label>
@@ -3297,6 +3307,48 @@ async function loadDisplayTheme() {
 }
 loadDisplayTheme();
 setInterval(loadDisplayTheme, 8000);
+
+// ---- Night mode: lights and screen off as one (GET/PATCH /api/v0/night) ----
+const nightBox = $('nightMode');
+let NIGHT_BUSY = false;
+async function loadNight() {
+  if (NIGHT_BUSY || !nightBox) return;
+  try {
+    const r = await fetch('/api/v0/night');
+    if (r.status === 501) { nightBox.disabled = true; setMsg('nightMsg', 'not available in this build'); return; }
+    if (!r.ok) return;
+    const n = await r.json();
+    nightBox.checked = !!n.on;
+    if (n.woken) setMsg('nightMsg', 'screen woken with the button; the lights stay off until night mode is turned off');
+  } catch (e) {}
+}
+if (nightBox) {
+  nightBox.addEventListener('change', async () => {
+    const on = nightBox.checked;
+    NIGHT_BUSY = true;
+    nightBox.disabled = true;
+    setMsg('nightMsg', on ? 'turning the lights and screen off…' : 'putting the lights and screen back…');
+    try {
+      const r = await fetch('/api/v0/night', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ on })
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const n = await r.json();
+      nightBox.checked = !!n.on;
+      setMsg('nightMsg', n.on ? 'night mode on' : 'night mode off', true);
+    } catch (e) {
+      nightBox.checked = !on;
+      setMsg('nightMsg', 'night mode not changed (' + e.message + ')');
+    } finally {
+      NIGHT_BUSY = false;
+      nightBox.disabled = false;
+    }
+  });
+  loadNight();
+  setInterval(loadNight, 8000);
+}
 
 /* ── Custom display image (MJIMG001) ─────────────────────────────────── */
 const CUSTOM = { img: null, container: null };
