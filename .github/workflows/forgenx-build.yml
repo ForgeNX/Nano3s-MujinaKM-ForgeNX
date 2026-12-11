@@ -1,9 +1,16 @@
-# Builds the ForgeNX firmware files for the Avalon Nano 3S.
+# Builds the ForgeNX firmware update for the Avalon Nano 3S.
 #
 # Runs on every push to the ForgeNX branch and on demand (Actions > ForgeNX
 # build > Run workflow). The files come out as the run's "forgenx-firmware"
 # download. Pushing a tag that starts with "forgenx-" also makes a GitHub
 # release with them.
+#
+# mujina-minerd carries copies of the screen (nano3s_ui), front button
+# (fb_button), BLE setup and Core 1 (rtos_core.elf) programs and installs
+# any that differ when it starts (companion_binaries in board/nano3s.rs).
+# This build changes only the screen and button programs, so the BLE setup
+# and Core 1 copies are left empty: an empty copy is skipped, and the Nano
+# keeps the ones from Karpuz Mining's release.
 #
 # Everything comes from public sources: Rust with the riscv64 standard
 # library, Ubuntu's riscv64 cross compiler, and Canaan's libipcmsg.a from
@@ -80,6 +87,11 @@ jobs:
           (cd fb_hijack && cargo build --release --target "$TARGET" --bin fb_button)
           riscv64-linux-gnu-strip --strip-all -o "$OUT/fb_button" "fb_hijack/target/$TARGET/release/fb_button"
 
+          # Empty copies: keep the Nano's own BLE setup and Core 1 programs.
+          mkdir -p rtos_core/build "target/$TARGET/release"
+          : > rtos_core/build/rtos_core.elf
+          : > "target/$TARGET/release/ble_setup.stripped"
+
           cargo build --locked --release --target "$TARGET" -p mujina-miner --features nano3s --bin mujina-minerd
           riscv64-linux-gnu-strip --strip-all -o "$OUT/mujina-minerd" "target/$TARGET/release/mujina-minerd"
 
@@ -93,24 +105,23 @@ jobs:
           done
           strings mujina-minerd | grep -q nano3s_ipc_ || { echo "mujina-minerd was built without the nano3s feature"; exit 1; }
           strings mujina-minerd | grep -q "ForgeNX" || { echo "mujina-minerd is missing the ForgeNX version"; exit 1; }
+          # It must carry the screen program with the ForgeNX logo in it.
+          [ "$(stat -c %s mujina-minerd)" -gt "$(stat -c %s nano3s_ui)" ] || { echo "mujina-minerd is too small to carry nano3s_ui"; exit 1; }
 
-      - name: Pack the upload files
+      - name: Pack the upload file
         run: |
           cd out
           VERSION=$(grep -m1 '^version' ../mujina-miner/Cargo.toml | cut -d'"' -f2)
-          # Step 1, from any Mujina build: the miner program only (MJBUNDL1).
-          python3 ../rtos_core/tools/pack_firmware_bundle.py --out forgenx-step1-miner.bin --mujina-minerd mujina-minerd
-          # Step 2, once the ForgeNX miner is running: miner, screen and button (MJBUNDL2).
-          python3 ../rtos_core/tools/pack_firmware_bundle.py --out forgenx-full.bin \
-            --mujina-minerd mujina-minerd --nano3s-ui nano3s_ui --fb-button fb_button
-          sha256sum forgenx-step1-miner.bin forgenx-full.bin mujina-minerd nano3s_ui fb_button > SHA256SUMS
+          # The miner program, which installs the screen and button programs
+          # it carries. MJBUNDL1, so any Mujina build's Firmware page takes it.
+          python3 ../rtos_core/tools/pack_firmware_bundle.py --out forgenx-update.bin --mujina-minerd mujina-minerd
+          sha256sum forgenx-update.bin mujina-minerd nano3s_ui fb_button > SHA256SUMS
           {
             echo "ForgeNX build ${VERSION}"
             echo "Source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
             echo
-            echo "First time on a Nano running another Mujina build: upload forgenx-step1-miner.bin"
-            echo "on its Firmware page, wait for it to restart, then upload forgenx-full.bin."
-            echo "Already on the ForgeNX build: upload forgenx-full.bin."
+            echo "On the Nano's web page > Firmware, upload forgenx-update.bin. It restarts,"
+            echo "installs the new screen and button programs, and is ready in a few minutes."
           } > README.txt
           cat SHA256SUMS
 
@@ -126,4 +137,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file out/README.txt \
-            out/forgenx-step1-miner.bin out/forgenx-full.bin out/SHA256SUMS
+            out/forgenx-update.bin out/SHA256SUMS
